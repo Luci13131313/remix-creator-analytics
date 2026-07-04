@@ -18,6 +18,9 @@ node server.mjs
 
 - **Overview** — total plays, unique players (de-duped across all your games),
   24h / 7d activity, most-played game.
+- **Trending games** — the "Top games" panel has a **24h / 7d / 30d / All-time**
+  filter, so you can see which of your games are hot *right now*, not just
+  lifetime totals (the rolling windows drop games with no plays in that period).
 - **Charts** — plays-per-day trend, activity by hour-of-day, top games bar,
   players-vs-plays comparison.
 - **Per-game drill-down** — daily scores, score distribution histogram, hourly
@@ -31,10 +34,16 @@ node server.mjs
 - **Incremental sync** — every score is cached in a local SQLite DB
   (`analytics.db`, git-ignored). The first run backfills full history (~1 min);
   every refresh after that only pulls scores newer than the last sync (seconds).
-  Player identity (name + avatar) is stored once per user, not on every score
-  row, to keep the file small. Run `npm run compact` anytime to VACUUM and
-  reclaim free space (older databases are also migrated to this leaner layout
-  automatically on first launch).
+  The store is built to stay small: each score row is **all integers** — games
+  and players are referenced by a compact serial id (not their 36-char UUID / long
+  handle), and timestamps are integer epoch-ms (not ISO text). Names + avatars
+  live once per user in a separate table. In practice this is **~70 % smaller**
+  than the naive layout. Run `npm run compact` anytime to VACUUM and reclaim free
+  space (older databases are migrated to this leaner layout automatically on first
+  launch).
+- **Optional avatars** — pass `--no-avatars` to skip storing profile-picture URLs
+  entirely (usernames only), shrinking the `users` table for people who don't need
+  the pictures. The UI just falls back to a blank avatar.
 - **Two modes** — a live auto-refreshing server, or a static self-contained
   `snapshot.html` you can share (no key inside).
 
@@ -61,6 +70,7 @@ This is the whole point. The dashboard is split so the key is **never** exposed:
 ```bash
 node server.mjs                 # full counts, refresh every 5 min, port 8787
 node server.mjs --fast          # cap at 60 pages/game (much faster for big accounts)
+node server.mjs --no-avatars    # usernames only, smaller DB
 node server.mjs --port 9000 --interval 120
 ```
 Open the URL, paste your key once, and the panel auto-builds. Tick
@@ -69,8 +79,9 @@ Open the URL, paste your key once, and the panel auto-builds. Tick
 ### Static snapshot (shareable, no key inside)
 ```bash
 # put your key in .remix-key (or export REMIX_API_KEY=...), then:
-node build-snapshot.mjs          # full counts
-node build-snapshot.mjs --fast   # capped/fast
+node build-snapshot.mjs                # full counts
+node build-snapshot.mjs --fast         # capped/fast
+node build-snapshot.mjs --no-avatars   # usernames only, smaller DB
 ```
 Produces `snapshot.html` (data baked in, **no key**) — double-click to open or
 send to a teammate. Also writes `data.json` (raw aggregate).
@@ -91,6 +102,10 @@ Built on the Remix creator API (`https://remix.gg/api/v1`, bearer auth):
 
 Leaderboards, ranks and per-player stats are all derived locally from the stored
 score feed — so the only endpoints called are `/games` and `/games/:id/scores`.
+Games returned by `/games` **without a live version are treated as drafts** and
+excluded from the counts and lists. The creator API currently exposes **only
+scores + leaderboards** — there is no purchases / play-time / achievements
+endpoint, so that richer data can't be shown here yet.
 
 > **"Plays" here = recorded scores, not every play.** The API only exposes
 > score submissions (leaderboard entries). Games played without reaching

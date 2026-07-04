@@ -4,10 +4,18 @@
 // The DB is git-ignored and stays on your machine — same privacy stance as the
 // API key. Raw rows live here; the dashboard renders aggregates derived from them.
 //
-// Storage layout (schema v1): player identity (username + avatar URL) lives once
-// per user in `users`, NOT repeated on every score row. `scores` holds only the
-// keys + score + timestamp. This keeps the file small — an avatar URL stored 300k
-// times across score rows is the single biggest source of bloat otherwise.
+// Storage layout (schema v2): built to stay small over hundreds of thousands of
+// score rows. A score row is the hot table, so every column on it is an integer:
+//   * game_no  — compact serial per game (score rows reference this, not a
+//                36-char UUID that would otherwise repeat in the row AND its
+//                indexes).
+//   * user_no  — compact serial per player (Remix user ids average ~28 chars;
+//                stored once in `users`, referenced by integer everywhere else).
+//   * ts       — integer epoch-milliseconds, not 23-char ISO text.
+// Player identity (username + avatar URL) lives once per user in `users`.
+// Avatars are optional — `setStoreAvatars(false)` (the --no-avatars flag) keeps
+// only usernames. Older databases are migrated to this layout automatically on
+// first launch.
 
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -17,8 +25,14 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // Overridable so tooling/tests can point at a copy without touching the real DB.
 const DB_FILE = process.env.ANALYTICS_DB || join(HERE, "analytics.db");
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 let db = null;
+
+// When false, avatar URLs are never stored (usernames only) — smaller `users`
+// table for people who don't care about the pretty pictures. Toggled by lib.mjs
+// from the --no-avatars flag before the first sync.
+let STORE_AVATARS = true;
+export function setStoreAvatars(v) { STORE_AVATARS = !!v; }
 
 export function openDb() {
   if (db) return db;
@@ -27,53 +41,61 @@ export function openDb() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS games (
       id              TEXT PRIMARY KEY,
+      game_no         INTEGER,          -- compact serial id used by score rows
       name            TEXT,
       icon            TEXT,
       created_at      TEXT,
       live_version_id TEXT,
-      last_synced_at  TEXT,             -- max achieved_at we've stored for this game
+      last_synced_at  INTEGER,          -- max ts (epoch ms) we've stored for this game
       fully_synced    INTEGER DEFAULT 0 -- 1 once we've walked the whole feed to the end at least once
     );
-    -- Player identity, one row per user (deduped out of the score rows).
+    -- Player identity, one row per user. user_no is a compact serial referenced
+    -- by score rows instead of the long user_id string. It is STORED (not the
+    -- bare rowid) so it survives VACUUM.
     CREATE TABLE IF NOT EXISTS users (
       user_id  TEXT PRIMARY KEY,
+      user_no  INTEGER,
       username TEXT,
       pfp      TEXT
     );
     -- Fresh installs get the lean shape directly; older DBs are migrated below.
+    -- Every column is an integer — keeps each row (and its indexes) tiny.
     CREATE TABLE IF NOT EXISTS scores (
-      game_id     TEXT NOT NULL,
-      user_id     TEXT NOT NULL,
-      score       INTEGER,
-      achieved_at TEXT NOT NULL,
-      PRIMARY KEY (game_id, user_id, achieved_at)
+      game_no INTEGER NOT NULL,
+      user_no INTEGER NOT NULL,
+      score   INTEGER,
+      ts      INTEGER NOT NULL,   -- epoch milliseconds
+      PRIMARY KEY (game_no, user_no, ts)
     );
     -- Only index we actually need: per-user lookups across games (drill-downs).
-    -- WHERE/GROUP BY game_id is already served by the PRIMARY KEY's leading column,
-    -- so a separate game index would just waste space.
-    CREATE INDEX IF NOT EXISTS idx_scores_user ON scores(user_id);
+    -- WHERE/GROUP BY game_no is already served by the PRIMARY KEY's leading column.
+    CREATE INDEX IF NOT EXISTS idx_scores_user ON scores(user_no);
   `);
   migrate(db);
   return db;
 }
 
-// Bring an older (v0) database up to the current schema. v0 stored username+pfp
-// on every score row and carried two redundant indexes (idx_scores_game,
-// idx_scores_at). We fold identity into `users`, drop the dead weight, and VACUUM
-// to reclaim the freed pages. Runs once (guarded by PRAGMA user_version).
+// Bring an older database up to the current schema. Guarded by shape checks so
+// it's safe to re-run, and by PRAGMA user_version so it runs once:
+//   v0 -> v1: username+pfp lived on every score row (+ redundant indexes).
+//             We fold identity into `users` and drop the dead indexes.
+//   v1 -> v2: 36-char UUID game_id + long user_id + 23-char ISO achieved_at on
+//             every row. We swap them for integer game_no / user_no and store the
+//             timestamp as integer epoch-ms. This is where the big win is.
+// VACUUMs at the end to reclaim the freed space.
 function migrate(d) {
   const ver = d.prepare("PRAGMA user_version").get().user_version;
   if (ver >= SCHEMA_VERSION) return;
 
-  const cols = d.prepare("PRAGMA table_info(scores)").all().map((c) => c.name);
-  const legacy = cols.includes("pfp") || cols.includes("username");
+  const scoreCols = () => d.prepare("PRAGMA table_info(scores)").all().map((c) => c.name);
+  let changed = false;
 
-  if (legacy) {
-    console.log("[db] migrating to v1 (deduping player identity, trimming indexes)… one-time, may take a moment for large DBs.");
+  // --- v0 -> v1: dedupe player identity out of the score rows ---
+  let cols = scoreCols();
+  if (cols.includes("pfp") || cols.includes("username")) {
+    console.log("[db] migrating identity out of score rows (v0->v1)…");
     d.prepare("BEGIN").run();
     try {
-      // Backfill users from the score rows — take each user's most recent
-      // name/avatar (bare columns follow MAX(achieved_at) in SQLite).
       d.exec(`
         INSERT OR IGNORE INTO users (user_id, username, pfp)
         SELECT user_id, username, pfp FROM (
@@ -87,16 +109,80 @@ function migrate(d) {
       d.prepare("ROLLBACK").run();
       throw e;
     }
+    changed = true;
   }
-
-  // Drop the redundant indexes (no-op if they were never there).
   d.exec("DROP INDEX IF EXISTS idx_scores_game;");
   d.exec("DROP INDEX IF EXISTS idx_scores_at;");
-  d.exec("CREATE INDEX IF NOT EXISTS idx_scores_user ON scores(user_id);");
+
+  // --- v1 -> v2: integer game_no / user_no + integer epoch-ms timestamps ---
+  cols = scoreCols();
+  if (cols.includes("achieved_at") || cols.includes("user_id")) {
+    console.log("[db] migrating to v2 (integer game/user ids + epoch-ms timestamps)… one-time, may take a moment for large DBs.");
+    d.prepare("BEGIN").run();
+    try {
+      // Ensure games has a compact serial game_no.
+      const gcols = d.prepare("PRAGMA table_info(games)").all().map((x) => x.name);
+      if (!gcols.includes("game_no")) d.exec("ALTER TABLE games ADD COLUMN game_no INTEGER;");
+      d.exec(`
+        UPDATE games SET game_no = (
+          SELECT COUNT(*) FROM games g2 WHERE g2.rowid <= games.rowid
+        ) WHERE game_no IS NULL;
+      `);
+      // Ensure every user referenced by a score exists in `users`, then give
+      // each a stable compact serial user_no.
+      d.exec("INSERT OR IGNORE INTO users (user_id) SELECT DISTINCT user_id FROM scores;");
+      const ucols = d.prepare("PRAGMA table_info(users)").all().map((x) => x.name);
+      if (!ucols.includes("user_no")) d.exec("ALTER TABLE users ADD COLUMN user_no INTEGER;");
+      d.exec(`
+        UPDATE users SET user_no = (
+          SELECT COUNT(*) FROM users u2 WHERE u2.rowid <= users.rowid
+        ) WHERE user_no IS NULL;
+      `);
+      d.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_no ON users(user_no);");
+      // Rebuild scores into the all-integer shape.
+      d.exec("ALTER TABLE scores RENAME TO scores_old;");
+      d.exec(`
+        CREATE TABLE scores (
+          game_no INTEGER NOT NULL,
+          user_no INTEGER NOT NULL,
+          score   INTEGER,
+          ts      INTEGER NOT NULL,
+          PRIMARY KEY (game_no, user_no, ts)
+        );
+      `);
+      d.exec(`
+        INSERT OR IGNORE INTO scores (game_no, user_no, score, ts)
+        SELECT g.game_no, u.user_no, o.score,
+               CAST(strftime('%s', o.achieved_at) AS INTEGER) * 1000
+                 + (CAST(strftime('%f', o.achieved_at) * 1000 AS INTEGER) % 1000)
+        FROM scores_old o
+        JOIN games g ON g.id = o.game_id
+        JOIN users u ON u.user_id = o.user_id;
+      `);
+      d.exec("DROP TABLE scores_old;");
+      // last_synced_at: ISO text -> epoch ms (same conversion).
+      d.exec(`
+        UPDATE games SET last_synced_at =
+          CAST(strftime('%s', last_synced_at) AS INTEGER) * 1000
+            + (CAST(strftime('%f', last_synced_at) * 1000 AS INTEGER) % 1000)
+        WHERE last_synced_at IS NOT NULL AND last_synced_at LIKE '%T%';
+      `);
+      d.prepare("COMMIT").run();
+    } catch (e) {
+      d.prepare("ROLLBACK").run();
+      throw e;
+    }
+    changed = true;
+  }
+
+  // Created here (not in openDb) because on an old DB the user_no column only
+  // exists after the v1->v2 step above; on a fresh install this just runs once.
+  d.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_no ON users(user_no);");
+  d.exec("CREATE INDEX IF NOT EXISTS idx_scores_user ON scores(user_no);");
   d.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 
-  if (legacy) {
-    d.exec("VACUUM;"); // reclaim the space freed by the dropped columns/indexes
+  if (changed) {
+    d.exec("VACUUM;"); // reclaim the space freed by the rebuild
     console.log("[db] migration complete — database compacted.");
   }
 }
@@ -109,11 +195,38 @@ export function compact() {
   d.exec("VACUUM;");
 }
 
+// Cheap WAL reset — keeps the -wal file from ballooning between full compactions.
+// Called after each sync. No VACUUM, so it's fast.
+export function checkpoint() {
+  openDb().exec("PRAGMA wal_checkpoint(TRUNCATE);");
+}
+
+// Strip stored avatar URLs from an existing DB (for people who enabled
+// --no-avatars after already building one). Reclaims the freed space.
+export function dropAvatars() {
+  const d = openDb();
+  d.exec("UPDATE users SET pfp = NULL WHERE pfp IS NOT NULL;");
+  d.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  d.exec("VACUUM;");
+}
+
+// game_id (UUID) -> game_no (integer). game_no is assigned by upsertGame on first
+// insert, so it always exists by the time we insert scores. Cached.
+const gameNoCache = new Map();
+function gameNo(gameId) {
+  if (gameNoCache.has(gameId)) return gameNoCache.get(gameId);
+  const row = openDb().prepare("SELECT game_no FROM games WHERE id = ?").get(gameId);
+  const n = row ? row.game_no : null;
+  if (n != null) gameNoCache.set(gameId, n);
+  return n;
+}
+
 // Upsert a game record (preserve last_synced_at — it's owned by the sync loop).
+// Assigns a compact serial game_no on first insert.
 export function upsertGame(g) {
   openDb().prepare(`
-    INSERT INTO games (id, name, icon, created_at, live_version_id)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO games (id, game_no, name, icon, created_at, live_version_id)
+    VALUES (?, (SELECT COALESCE(MAX(game_no), 0) + 1 FROM games), ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       icon = excluded.icon,
@@ -127,40 +240,49 @@ export function getSyncState(gameId) {
     .prepare("SELECT last_synced_at, fully_synced FROM games WHERE id = ?")
     .get(gameId);
   return {
-    lastSyncedAt: row ? row.last_synced_at : null,
+    lastSyncedAt: row ? row.last_synced_at : null, // epoch ms (integer) or null
     fullySynced: row ? !!row.fully_synced : false,
   };
 }
 
-export function setSyncState(gameId, iso, fullySynced) {
+export function setSyncState(gameId, tsMs, fullySynced) {
   openDb()
     .prepare("UPDATE games SET last_synced_at = ?, fully_synced = ? WHERE id = ?")
-    .run(iso, fullySynced ? 1 : 0, gameId);
+    .run(tsMs ?? null, fullySynced ? 1 : 0, gameId);
 }
 
 // Bulk-insert score rows (OR IGNORE dedups on the composite key — safe to re-run
-// across the sync boundary where two rows can share an exact achieved_at).
-// Player identity is upserted into `users` in the same transaction, keeping the
-// latest non-null name/avatar. Returns how many score rows were actually new.
+// across the sync boundary where two rows can share an exact ts). Rows carry a
+// text game_id + user_id (mapped to game_no / user_no here) and integer ts.
+// Player identity is upserted into `users` first (assigning a stable user_no),
+// keeping the latest non-null name/avatar — avatars skipped when STORE_AVATARS is
+// off. Returns how many score rows were actually new.
 export function insertScores(rows) {
   if (!rows.length) return 0;
   const d = openDb();
-  const sStmt = d.prepare(`
-    INSERT OR IGNORE INTO scores (game_id, user_id, score, achieved_at)
-    VALUES (?, ?, ?, ?)
-  `);
   const uStmt = d.prepare(`
-    INSERT INTO users (user_id, username, pfp) VALUES (?, ?, ?)
+    INSERT INTO users (user_id, user_no, username, pfp)
+    VALUES (?, (SELECT COALESCE(MAX(user_no), 0) + 1 FROM users), ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET
       username = COALESCE(excluded.username, users.username),
       pfp      = COALESCE(excluded.pfp, users.pfp)
   `);
+  const userNoStmt = d.prepare("SELECT user_no FROM users WHERE user_id = ?");
+  const sStmt = d.prepare(`
+    INSERT OR IGNORE INTO scores (game_no, user_no, score, ts)
+    VALUES (?, ?, ?, ?)
+  `);
+  const userNoCache = new Map();
   let added = 0;
   d.prepare("BEGIN").run();
   try {
     for (const r of rows) {
-      added += sStmt.run(r.game_id, r.user_id, r.score ?? 0, r.achieved_at).changes;
-      uStmt.run(r.user_id, r.username ?? null, r.pfp ?? null);
+      const gno = gameNo(r.game_id);
+      if (gno == null) continue; // game not registered yet — shouldn't happen
+      uStmt.run(r.user_id, r.username ?? null, STORE_AVATARS ? (r.pfp ?? null) : null);
+      let uno = userNoCache.get(r.user_id);
+      if (uno == null) { uno = userNoStmt.get(r.user_id).user_no; userNoCache.set(r.user_id, uno); }
+      added += sStmt.run(gno, uno, r.score ?? 0, r.ts).changes;
     }
     d.prepare("COMMIT").run();
   } catch (e) {
@@ -184,98 +306,122 @@ function scoreBucket(score) {
   return sb < 0 ? 0 : sb > 19 ? 19 : sb;
 }
 
+const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
+
 // Build the entire dashboard payload from stored rows — no network here.
-// Shape matches what dashboard.html / snapshot expect, plus topPlayers + players.
+// Shape matches what dashboard.html / snapshot expect, plus topPlayers + players
+// and per-game activity windows (24h / 7d / 30d) for the trending filter.
+// Internally everything is keyed by integer user_no; the long user_id string is
+// surfaced only at the output leaves as `uid` (unchanged for the client).
 export function aggregate({ generatedAt }) {
   const d = openDb();
-  const games = d.prepare("SELECT * FROM games").all();
+  const now = generatedAt ? Date.parse(generatedAt) : Date.now();
+  const DAY = 86400000;
+  const w24 = now - DAY, w7 = now - 7 * DAY, w30 = now - 30 * DAY;
+  // Only published games surface in the dashboard — drafts (no live version) are
+  // kept in the DB but excluded from counts and lists.
+  const games = d.prepare("SELECT * FROM games WHERE live_version_id IS NOT NULL").all();
 
-  // Per-game full ranking (user_id -> {rank, best}) so we can show a player's
-  // standing in every game they've played. Built once, reused for the
-  // top-20 leaderboard and for each top player's drill-down breakdown.
+  // Per-game full ranking (user_no -> {rank, best}) so we can show a player's
+  // standing in every game they've played. Keyed by game_no. Built once, reused
+  // for the top-20 leaderboard and for each top player's drill-down breakdown.
   const gameRank = Object.create(null);
 
+  // Rolling-window play counts per game, in one grouped pass over `scores`.
+  const win = Object.create(null); // game_no -> {h24, d7, d30}
+  for (const r of d.prepare(`
+    SELECT game_no,
+           SUM(ts >= ?) h24,
+           SUM(ts >= ?) d7,
+           SUM(ts >= ?) d30
+    FROM scores GROUP BY game_no`).all(w24, w7, w30))
+    win[r.game_no] = { h24: r.h24 || 0, d7: r.d7 || 0, d30: r.d30 || 0 };
+
   const detail = games.map((g) => {
-    const gid = g.id;
+    const gno = g.game_no;
     const base = d
-      .prepare(`SELECT COUNT(*) plays, COUNT(DISTINCT user_id) uniq,
-                       MIN(achieved_at) firstPlay, MAX(achieved_at) lastPlay
-                FROM scores WHERE game_id = ?`)
-      .get(gid);
+      .prepare(`SELECT COUNT(*) plays, COUNT(DISTINCT user_no) uniq,
+                       MIN(ts) firstPlay, MAX(ts) lastPlay
+                FROM scores WHERE game_no = ?`)
+      .get(gno);
 
     const topRow = d
       .prepare(`SELECT s.score, u.username
-                FROM scores s LEFT JOIN users u ON u.user_id = s.user_id
-                WHERE s.game_id = ? ORDER BY s.score DESC LIMIT 1`)
-      .get(gid);
+                FROM scores s LEFT JOIN users u ON u.user_no = s.user_no
+                WHERE s.game_no = ? ORDER BY s.score DESC LIMIT 1`)
+      .get(gno);
 
     const daily = Object.create(null);
     for (const r of d
-      .prepare(`SELECT substr(achieved_at,1,10) day, COUNT(*) n
-                FROM scores WHERE game_id = ? GROUP BY day`)
-      .all(gid))
+      .prepare(`SELECT strftime('%Y-%m-%d', ts/1000, 'unixepoch') day, COUNT(*) n
+                FROM scores WHERE game_no = ? GROUP BY day`)
+      .all(gno))
       daily[r.day] = r.n;
 
     const hourHist = new Array(24).fill(0);
     for (const r of d
-      .prepare(`SELECT CAST(substr(achieved_at,12,2) AS INTEGER) hr, COUNT(*) n
-                FROM scores WHERE game_id = ? GROUP BY hr`)
-      .all(gid))
+      .prepare(`SELECT CAST(strftime('%H', ts/1000, 'unixepoch') AS INTEGER) hr, COUNT(*) n
+                FROM scores WHERE game_no = ? GROUP BY hr`)
+      .all(gno))
       hourHist[r.hr] = r.n;
 
     const scoreHist = new Array(20).fill(0);
     for (const r of d
-      .prepare(`SELECT score, COUNT(*) n FROM scores WHERE game_id = ? GROUP BY score`)
-      .all(gid))
+      .prepare(`SELECT score, COUNT(*) n FROM scores WHERE game_no = ? GROUP BY score`)
+      .all(gno))
       scoreHist[scoreBucket(r.score)] += r.n;
 
     // Full best-score ranking for this game (every player), ordered desc.
     const ranked = d
-      .prepare(`SELECT s.user_id, u.username, u.pfp, MAX(s.score) score
-                FROM scores s LEFT JOIN users u ON u.user_id = s.user_id
-                WHERE s.game_id = ? GROUP BY s.user_id
+      .prepare(`SELECT s.user_no, u.user_id uid, u.username, u.pfp, MAX(s.score) score
+                FROM scores s LEFT JOIN users u ON u.user_no = s.user_no
+                WHERE s.game_no = ? GROUP BY s.user_no
                 ORDER BY score DESC`)
-      .all(gid);
+      .all(gno);
     const ranks = new Map();
-    ranked.forEach((r, i) => ranks.set(r.user_id, { rank: i + 1, best: r.score }));
-    gameRank[gid] = { name: g.name, icon: g.icon || null, total: ranked.length, ranks };
+    ranked.forEach((r, i) => ranks.set(r.user_no, { rank: i + 1, best: r.score }));
+    gameRank[gno] = { name: g.name, icon: g.icon || null, total: ranked.length, ranks };
 
     const leaderboard = ranked
       .slice(0, 20)
-      .map((r, i) => ({ rank: i + 1, score: r.score, username: r.username, pfp: r.pfp, uid: r.user_id }));
+      .map((r, i) => ({ rank: i + 1, score: r.score, username: r.username, pfp: r.pfp, uid: r.uid }));
 
     const recent = d
-      .prepare(`SELECT s.user_id, u.username, u.pfp, s.score, s.achieved_at at
-                FROM scores s LEFT JOIN users u ON u.user_id = s.user_id
-                WHERE s.game_id = ? ORDER BY s.achieved_at DESC LIMIT 20`)
-      .all(gid)
-      .map((r) => ({ at: r.at, score: r.score, username: r.username, pfp: r.pfp, uid: r.user_id }));
+      .prepare(`SELECT u.user_id uid, u.username, u.pfp, s.score, s.ts
+                FROM scores s LEFT JOIN users u ON u.user_no = s.user_no
+                WHERE s.game_no = ? ORDER BY s.ts DESC LIMIT 20`)
+      .all(gno)
+      .map((r) => ({ at: iso(r.ts), score: r.score, username: r.username, pfp: r.pfp, uid: r.uid }));
 
     // Per-game most-active players (by recorded plays, not by score).
     const topPlayers = d
-      .prepare(`SELECT s.user_id, u.username, u.pfp, COUNT(*) plays, MAX(s.achieved_at) last
-                FROM scores s LEFT JOIN users u ON u.user_id = s.user_id
-                WHERE s.game_id = ? GROUP BY s.user_id
+      .prepare(`SELECT u.user_id uid, u.username, u.pfp, COUNT(*) plays, MAX(s.ts) last
+                FROM scores s LEFT JOIN users u ON u.user_no = s.user_no
+                WHERE s.game_no = ? GROUP BY s.user_no
                 ORDER BY plays DESC, last DESC LIMIT 20`)
-      .all(gid)
+      .all(gno)
       .map((r, i) => ({
-        rank: i + 1, plays: r.plays, last: r.last,
-        username: r.username, pfp: r.pfp, uid: r.user_id,
+        rank: i + 1, plays: r.plays, last: iso(r.last),
+        username: r.username, pfp: r.pfp, uid: r.uid,
       }));
 
+    const w = win[gno] || { h24: 0, d7: 0, d30: 0 };
     return {
-      id: gid,
+      id: g.id,
       name: g.name,
       icon: g.icon || null,
       liveVersionId: g.live_version_id || null,
       createdAt: g.created_at || null,
       plays: base.plays,
+      plays24h: w.h24,
+      plays7d: w.d7,
+      plays30d: w.d30,
       capped: !g.fully_synced,
       unique: base.uniq,
       topScore: topRow ? topRow.score : 0,
       topUser: topRow ? topRow.username : null,
-      firstPlay: base.firstPlay,
-      lastPlay: base.lastPlay,
+      firstPlay: iso(base.firstPlay),
+      lastPlay: iso(base.lastPlay),
       daily,
       hourHist,
       scoreHist,
@@ -290,81 +436,82 @@ export function aggregate({ generatedAt }) {
   // Cross-game overview aggregates.
   const dailyAll = Object.create(null);
   for (const r of d
-    .prepare(`SELECT substr(achieved_at,1,10) day, COUNT(*) n FROM scores GROUP BY day`)
+    .prepare(`SELECT strftime('%Y-%m-%d', ts/1000, 'unixepoch') day, COUNT(*) n FROM scores GROUP BY day`)
     .all())
     dailyAll[r.day] = r.n;
 
   const hourAll = new Array(24).fill(0);
   for (const r of d
-    .prepare(`SELECT CAST(substr(achieved_at,12,2) AS INTEGER) hr, COUNT(*) n
+    .prepare(`SELECT CAST(strftime('%H', ts/1000, 'unixepoch') AS INTEGER) hr, COUNT(*) n
               FROM scores GROUP BY hr`)
     .all())
     hourAll[r.hr] = r.n;
 
   const totalPlays = d.prepare("SELECT COUNT(*) n FROM scores").get().n;
-  const globalUnique = d.prepare("SELECT COUNT(DISTINCT user_id) n FROM scores").get().n;
+  const globalUnique = d.prepare("SELECT COUNT(DISTINCT user_no) n FROM scores").get().n;
 
   // Reusable per-player builders, shared by the global most-active list and by
-  // the per-player drill-down cards baked into `players`. Identity is now a
-  // direct PRIMARY KEY lookup on `users` (was a scan of `scores`).
-  const idNameStmt = d.prepare(`SELECT username, pfp FROM users WHERE user_id = ?`);
-  const summaryStmt = d.prepare(`SELECT COUNT(*) plays, COUNT(DISTINCT game_id) games, MAX(achieved_at) last
-                                 FROM scores WHERE user_id = ?`);
+  // the per-player drill-down cards baked into `players`. Keyed by integer
+  // user_no; identity resolved from `users`.
+  const idNameStmt = d.prepare(`SELECT user_id, username, pfp FROM users WHERE user_no = ?`);
+  const summaryStmt = d.prepare(`SELECT COUNT(*) plays, COUNT(DISTINCT game_no) games, MAX(ts) last
+                                 FROM scores WHERE user_no = ?`);
   // Per-player, per-game breakdown (plays + best score + standing) for the popup.
-  const perGameStmt = d.prepare(`SELECT game_id, COUNT(*) plays, MAX(score) best, MAX(achieved_at) last
-                                 FROM scores WHERE user_id = ? GROUP BY game_id
+  const perGameStmt = d.prepare(`SELECT game_no, COUNT(*) plays, MAX(score) best, MAX(ts) last
+                                 FROM scores WHERE user_no = ? GROUP BY game_no
                                  ORDER BY plays DESC, best DESC`);
-  const buildBreakdown = (userId) =>
-    perGameStmt.all(userId).map((b) => {
-      const gr = gameRank[b.game_id];
-      const standing = gr && gr.ranks.get(userId);
+  const buildBreakdown = (userNo) =>
+    perGameStmt.all(userNo).map((b) => {
+      const gr = gameRank[b.game_no];
+      const standing = gr && gr.ranks.get(userNo);
       return {
-        name: gr ? gr.name : b.game_id,
+        name: gr ? gr.name : String(b.game_no),
         icon: gr ? gr.icon : null,
         plays: b.plays,
         best: b.best,
         rank: standing ? standing.rank : null,
         outOf: gr ? gr.total : null,
-        last: b.last,
+        last: iso(b.last),
       };
     });
   // Full drill-down card for one player. `rank` = global most-active rank if known.
-  const buildPlayer = (userId, rank = null) => {
-    const id = idNameStmt.get(userId) || {};
-    const s = summaryStmt.get(userId) || { plays: 0, games: 0, last: null };
+  const buildPlayer = (userNo, rank = null) => {
+    const id = idNameStmt.get(userNo) || {};
+    const s = summaryStmt.get(userNo) || { plays: 0, games: 0, last: null };
     return {
-      uid: userId, username: id.username, pfp: id.pfp,
-      plays: s.plays, games: s.games, last: s.last, rank,
-      breakdown: buildBreakdown(userId),
+      uid: id.user_id, username: id.username, pfp: id.pfp,
+      plays: s.plays, games: s.games, last: iso(s.last), rank,
+      breakdown: buildBreakdown(userNo),
     };
   };
 
   // Global most-active players: total plays + how many distinct games they touched.
-  // Name/avatar from the users table. Lightweight rows — the full card (breakdown)
-  // lives in `players` below, keyed by uid.
   const topAgg = d
-    .prepare(`SELECT user_id, COUNT(*) plays, COUNT(DISTINCT game_id) games, MAX(achieved_at) last
-              FROM scores GROUP BY user_id ORDER BY plays DESC, last DESC LIMIT 50`)
+    .prepare(`SELECT s.user_no, u.user_id uid, u.username, u.pfp,
+                     COUNT(*) plays, COUNT(DISTINCT s.game_no) games, MAX(s.ts) last
+              FROM scores s LEFT JOIN users u ON u.user_no = s.user_no
+              GROUP BY s.user_no ORDER BY plays DESC, last DESC LIMIT 50`)
     .all();
-  const globalTopPlayers = topAgg.map((r, i) => {
-    const id = idNameStmt.get(r.user_id) || {};
-    return {
-      rank: i + 1, uid: r.user_id, plays: r.plays, games: r.games, last: r.last,
-      username: id.username, pfp: id.pfp,
-    };
-  });
+  const globalTopPlayers = topAgg.map((r, i) => ({
+    rank: i + 1, uid: r.uid, plays: r.plays, games: r.games, last: iso(r.last),
+    username: r.username, pfp: r.pfp, _no: r.user_no,
+  }));
 
-  // Bake a uid -> full-card map for EVERY player shown in any rendered list
-  // (global most-active + each game's leaderboard / most-active / recent), so
-  // clicking any name — in the game modal or the global list — opens their card
-  // with zero extra requests, in both live-server and static-snapshot modes.
+  // Bake a uid -> full-card map for EVERY player shown in any rendered list so
+  // clicking any name opens their card with zero extra requests (live + snapshot).
+  // We need the user_no to build a card; resolve it once per uid on demand.
+  const noByUid = d.prepare("SELECT user_no FROM users WHERE user_id = ?");
   const players = Object.create(null);
-  for (const p of globalTopPlayers) players[p.uid] = buildPlayer(p.uid, p.rank);
+  const addCard = (uid, userNo, rank = null) => {
+    if (uid == null || players[uid]) return;
+    const uno = userNo ?? noByUid.get(uid)?.user_no;
+    if (uno != null) players[uid] = buildPlayer(uno, rank);
+  };
+  for (const p of globalTopPlayers) addCard(p.uid, p._no, p.rank);
+  for (const p of globalTopPlayers) delete p._no; // internal-only, keep payload clean
   for (const g of detail) {
     for (const list of [g.leaderboard, g.topPlayers, g.recent]) {
-      for (const r of list) {
-        if (r.uid != null && !players[r.uid]) players[r.uid] = buildPlayer(r.uid);
-      }
+      for (const r of list) addCard(r.uid, null);
     }
   }
 

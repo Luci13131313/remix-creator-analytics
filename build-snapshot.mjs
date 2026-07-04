@@ -7,10 +7,12 @@ import { fetchAll } from "./lib.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const full = !process.argv.includes("--fast");
+const avatars = !process.argv.includes("--no-avatars");
 
-console.log(`Fetching Remix analytics (${full ? "full counts" : "fast/capped"})…`);
+console.log(`Fetching Remix analytics (${full ? "full counts" : "fast/capped"}${avatars ? "" : ", no avatars"})…`);
 const data = await fetchAll({
   full,
+  avatars,
   onProgress: (done, total, r) =>
     console.log(`  [${done}/${total}] synced (+${r.added} new${r.fullySynced ? "" : ", partial"})`),
 });

@@ -16,6 +16,7 @@ const arg = (flag, def) => {
 };
 const PORT = Number(arg("--port", 8787));
 const FULL = !process.argv.includes("--fast");
+const AVATARS = !process.argv.includes("--no-avatars");
 const INTERVAL = Number(arg("--interval", 300)) * 1000;
 
 let apiKey = null;
@@ -36,7 +37,7 @@ async function refresh() {
   refreshing = true;
   const t = Date.now();
   try {
-    cache = await fetchAll({ full: FULL, key: apiKey });
+    cache = await fetchAll({ full: FULL, avatars: AVATARS, key: apiKey });
     lastError = null;
     console.log(`[refresh] ${cache.totalGames} games · ${cache.totalPlays} scores · ${cache.globalUnique} players (${((Date.now() - t) / 1000).toFixed(1)}s)`);
   } catch (e) {
@@ -110,7 +111,7 @@ createServer(async (req, res) => {
   res.end("not found");
 }).listen(PORT, () => {
   console.log(`Remix Analytics → http://localhost:${PORT}`);
-  console.log(`  mode: ${FULL ? "full counts" : "fast/capped"} · refresh every ${INTERVAL / 1000}s`);
+  console.log(`  mode: ${FULL ? "full counts" : "fast/capped"}${AVATARS ? "" : " · no avatars"} · refresh every ${INTERVAL / 1000}s`);
   refresh(); // no-op until a key exists
   setInterval(refresh, INTERVAL); // picks up automatically after onboarding
 });

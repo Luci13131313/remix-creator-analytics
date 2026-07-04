@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import {
   upsertGame, getSyncState, setSyncState, insertScores, aggregate,
+  setStoreAvatars, checkpoint,
 } from "./db.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -81,12 +82,12 @@ async function syncGame(game, key, { maxPages = Infinity }) {
     liveVersionId: game.liveVersionId || null,
   });
 
-  const { lastSyncedAt, fullySynced } = getSyncState(gid);
+  const { lastSyncedAt, fullySynced } = getSyncState(gid); // lastSyncedAt = epoch ms
   let cursor = null;
   let pages = 0;
   let reachedKnown = false;
   let drainedFeed = false;
-  let newMax = lastSyncedAt; // highest achieved_at we end up with
+  let newMax = lastSyncedAt; // highest ts (epoch ms) we end up with
   let added = 0;
 
   for (;;) {
@@ -96,10 +97,10 @@ async function syncGame(game, key, { maxPages = Infinity }) {
 
     const batch = [];
     for (const s of d.scores) {
-      const at = s.achieved_at;
+      const ts = Date.parse(s.achieved_at); // ISO text -> epoch ms
       // Descending order: once we drop below the last synced timestamp,
       // everything beyond is already stored — flag and stop after this page.
-      if (lastSyncedAt && at < lastSyncedAt) { reachedKnown = true; continue; }
+      if (lastSyncedAt && ts < lastSyncedAt) { reachedKnown = true; continue; }
       const u = s.user || {};
       batch.push({
         game_id: gid,
@@ -107,9 +108,9 @@ async function syncGame(game, key, { maxPages = Infinity }) {
         username: u.username ?? null,
         pfp: u.pfp ?? null,
         score: s.score ?? 0,
-        achieved_at: at,
+        ts,
       });
-      if (!newMax || at > newMax) newMax = at;
+      if (!newMax || ts > newMax) newMax = ts;
     }
     added += insertScores(batch);
 
@@ -153,22 +154,36 @@ async function pool(items, size, worker) {
 
 // Incrementally sync all live games into the DB. opts.full=true (default)
 // removes the page cap so the first backfill captures full history.
+// opts.avatars=false skips storing avatar URLs (usernames only, smaller DB).
 export async function sync(opts = {}) {
-  const { full = true, concurrency = 5, onProgress } = opts;
+  const { full = true, concurrency = 5, onProgress, avatars = true } = opts;
+  setStoreAvatars(avatars);
   const key = opts.key || readKey();
   const { games } = await api("/games", key);
   const maxPages = full ? Infinity : 60;
+
+  // Keep every game record current (so a game that gets unpublished flips to
+  // draft), but only pull scores for — and count — actually-published games.
+  // The API flags a draft as a missing liveVersionId.
+  for (const g of games) {
+    upsertGame({
+      id: g.id, name: g.name, icon: g.appImageUrl || null,
+      createdAt: g.createdAt || null, liveVersionId: g.liveVersionId || null,
+    });
+  }
+  const live = games.filter((g) => g.liveVersionId);
+
   let done = 0;
   let addedTotal = 0;
-
-  await pool(games, concurrency, async (g) => {
+  await pool(live, concurrency, async (g) => {
     const r = await syncGame(g, key, { maxPages });
     addedTotal += r.added;
     done++;
-    if (onProgress) onProgress(done, games.length, r);
+    if (onProgress) onProgress(done, live.length, r);
   });
 
-  return { games: games.length, added: addedTotal };
+  checkpoint(); // keep the WAL from ballooning between full compactions
+  return { games: live.length, drafts: games.length - live.length, added: addedTotal };
 }
 
 // Sync (network) then aggregate (from the DB) into the dashboard payload.

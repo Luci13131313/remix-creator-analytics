@@ -282,7 +282,8 @@
         <div class="peak" id="trendPeak"></div>
       </div>
       <div class="panel">
-        <h3>Top games <span>· by plays</span></h3>
+        <div class="phead"><h3>Top games <span id="gameRangeLbl">· by plays · all time</span></h3>
+          <div class="seg" id="gameSeg"></div></div>
         <ul class="tg" id="topgames"></ul>
       </div>
     </div>
@@ -339,6 +340,9 @@ let trendRange="30";           // days shown in the "Plays per day" chart ("all"
 let playersShown=20;           // rows visible in the "Most active players" list
 let searchTerm="";             // games-table name filter
 const RANGES=[["7","7D"],["30","30D"],["90","90D"],["365","1Y"],["all","ALL"]];
+let gameRange="all";           // window for the "Top games" ranking (24h/7d/30d/all)
+const GAME_RANGES=[["24h","24H"],["7d","7D"],["30d","30D"],["all","ALL"]];
+const GAME_FIELD={"24h":"plays24h","7d":"plays7d","30d":"plays30d","all":"plays"};
 
 const LIME="#B6FF00", GRID="#1b2438", MUT="#7f8ca8";
 const nf=new Intl.NumberFormat("en-US");
@@ -517,12 +521,22 @@ function renderCards(){
     +`<div class="v${c[3]?" lime":""}">${esc(String(c[1]))}</div><div class="s">${c[2]}</div></div>`).join("");
 }
 function renderTopGames(){
-  const g=DATA.games.slice(0,10), max=Math.max(1,...g.map(x=>x.plays));
-  $("topgames").innerHTML=g.map(x=>`<li><img loading="lazy" src="${x.icon||""}" onerror="this.style.visibility='hidden'"/>`
+  const f=GAME_FIELD[gameRange]||"plays";
+  // "All time" ranks every game; the rolling windows show only games with
+  // activity in that period (a trending view — cold games drop off).
+  let list=[...DATA.games].sort((a,b)=>(b[f]||0)-(a[f]||0));
+  if(gameRange!=="all") list=list.filter(x=>(x[f]||0)>0);
+  const g=list.slice(0,10), max=Math.max(1,...g.map(x=>x[f]||0));
+  $("gameSeg").innerHTML=GAME_RANGES.map(([v,l])=>`<button data-g="${v}" class="${v===gameRange?"on":""}">${l}</button>`).join("");
+  $("gameRangeLbl").textContent="· by plays · "+(gameRange==="all"?"all time":"last "+gameRange);
+  $("topgames").innerHTML = g.length ? g.map(x=>`<li onclick='__og(${JSON.stringify(x.id)})' style="cursor:pointer"><img loading="lazy" src="${x.icon||""}" onerror="this.style.visibility='hidden'"/>`
     +`<span class="nm" title="${esc(x.name)}">${esc(x.name)}</span>`
-    +`<span class="track"><span class="fill" style="width:${(x.plays/max*100).toFixed(1)}%"></span></span>`
-    +`<span class="val">${comp(x.plays)}</span></li>`).join("");
+    +`<span class="track"><span class="fill" style="width:${((x[f]||0)/max*100).toFixed(1)}%"></span></span>`
+    +`<span class="val">${comp(x[f]||0)}</span></li>`).join("")
+    : `<li class="mut" style="justify-content:center;color:var(--mut)">No plays in the last ${gameRange}.</li>`;
 }
+// open a game's modal from its id (used by the Top games list rows)
+function __og(id){ const g=DATA.games.find(x=>x.id===id); if(g) openModal(g); }
 function renderRows(){
   const games=[...DATA.games].filter(g=>!searchTerm||(g.name||"").toLowerCase().includes(searchTerm)).sort((a,b)=>{ let x=a[sortKey],y=b[sortKey];
     if(sortKey==="name") return sortDir*String(x).localeCompare(String(y));
@@ -653,6 +667,7 @@ window.addEventListener("resize",()=>{ if(DATA && $("app").style.display!=="none
 
 // Range selector (delegated — the buttons are re-rendered on every trend update).
 $("rangeSeg").addEventListener("click",e=>{ const b=e.target.closest("button[data-r]"); if(!b) return; trendRange=b.dataset.r; updateTrend(); });
+$("gameSeg").addEventListener("click",e=>{ const b=e.target.closest("button[data-g]"); if(!b) return; gameRange=b.dataset.g; renderTopGames(); });
 // Show more / fewer of the most-active players (data for up to 50 is already loaded).
 $("morePlayers").onclick=()=>{ const ps=DATA.topPlayers||[]; playersShown = playersShown<ps.length ? ps.length : 20; renderPlayers(); };
 // Live games-table name filter.
