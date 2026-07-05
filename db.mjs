@@ -316,6 +316,82 @@ export function allGames() {
   return openDb().prepare("SELECT * FROM games").all();
 }
 
+// --- Player search (live server; the whole player base, not just the top list) ---
+
+// Find players whose username matches `q` (substring, case-insensitive), ranked
+// by recorded plays. Returns lightweight rows for the search dropdown.
+export function searchPlayers(q, limit = 25) {
+  const term = String(q || "").trim();
+  if (term.length < 2) return [];
+  // Escape LIKE wildcards in the user's input so they're matched literally.
+  const like = "%" + term.replace(/[\\%_]/g, "\\$&") + "%";
+  return openDb().prepare(`
+    SELECT u.user_id uid, u.username, u.pfp,
+           COUNT(*) plays, COUNT(DISTINCT s.game_no) games, MAX(s.ts) last
+    FROM users u JOIN scores s ON s.user_no = u.user_no
+    WHERE u.username LIKE ? ESCAPE '\\'
+    GROUP BY u.user_no
+    ORDER BY plays DESC, last DESC
+    LIMIT ?
+  `).all(like, limit).map((r) => ({
+    uid: r.uid, username: r.username, pfp: r.pfp,
+    plays: r.plays, games: r.games, last: iso(r.last),
+  }));
+}
+
+// Build one player's full drill-down card on demand (summary + per-game
+// breakdown with best-score rank). Used by the live server so search results for
+// ANY of the ~28k players open a complete card without baking them all.
+export function playerCard(uid) {
+  const d = openDb();
+  const u = d.prepare("SELECT user_no, user_id, username, pfp FROM users WHERE user_id = ?").get(uid);
+  if (!u) return null;
+  const s = d.prepare(`SELECT COUNT(*) plays, COUNT(DISTINCT game_no) games, MAX(ts) last
+                       FROM scores WHERE user_no = ?`).get(u.user_no);
+  const perGame = d.prepare(`SELECT game_no, COUNT(*) plays, MAX(score) best, MAX(ts) last
+                             FROM scores WHERE user_no = ? GROUP BY game_no
+                             ORDER BY plays DESC, best DESC`).all(u.user_no);
+  const gameInfo = d.prepare("SELECT name, icon FROM games WHERE game_no = ?");
+  const outOfStmt = d.prepare("SELECT COUNT(DISTINCT user_no) n FROM scores WHERE game_no = ?");
+  const betterStmt = d.prepare(`SELECT COUNT(*) n FROM (
+                                  SELECT MAX(score) b FROM scores WHERE game_no = ? GROUP BY user_no
+                                ) WHERE b > ?`);
+  const breakdown = perGame.map((b) => {
+    const g = gameInfo.get(b.game_no) || {};
+    return {
+      name: g.name || String(b.game_no),
+      icon: g.icon || null,
+      plays: b.plays,
+      best: b.best,
+      rank: betterStmt.get(b.game_no, b.best).n + 1,
+      outOf: outOfStmt.get(b.game_no).n,
+      last: iso(b.last),
+    };
+  });
+  return {
+    uid: u.user_id, username: u.username, pfp: u.pfp,
+    plays: s.plays, games: s.games, last: iso(s.last), rank: null,
+    breakdown,
+  };
+}
+
+// Lightweight index of EVERY player (uid, name, plays, games) — baked into the
+// static snapshot so its player search works offline (no server to query).
+// Avatars are intentionally omitted here to keep the snapshot small; the live
+// server's search returns them.
+export function allPlayersIndex() {
+  return openDb().prepare(`
+    SELECT u.user_id uid, u.username,
+           COUNT(*) plays, COUNT(DISTINCT s.game_no) games, MAX(s.ts) last
+    FROM users u JOIN scores s ON s.user_no = u.user_no
+    GROUP BY u.user_no
+    ORDER BY plays DESC
+  `).all().map((r) => ({
+    uid: r.uid, username: r.username,
+    plays: r.plays, games: r.games, last: iso(r.last),
+  }));
+}
+
 export function totalScoreRows() {
   return openDb().prepare("SELECT COUNT(*) AS n FROM scores").get().n;
 }

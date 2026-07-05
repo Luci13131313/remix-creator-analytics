@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { fetchAll } from "./lib.mjs";
+import { allPlayersIndex } from "./db.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const full = !process.argv.includes("--fast");
@@ -16,6 +17,10 @@ const data = await fetchAll({
   onProgress: (done, total, r) =>
     console.log(`  [${done}/${total}] synced (+${r.added} new${r.fullySynced ? "" : ", partial"})`),
 });
+
+// Bake a lightweight index of every player so the static snapshot's player
+// search works without a server to query (the live server queries the DB live).
+data.playerIndex = allPlayersIndex();
 
 const tpl = readFileSync(join(HERE, "dashboard.html"), "utf8");
 const html = tpl.replace(

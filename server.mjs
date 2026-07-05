@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { fetchAll, validateKey, readKey, saveKeyToEnv } from "./lib.mjs";
+import { searchPlayers, playerCard } from "./db.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const arg = (flag, def) => {
@@ -95,6 +96,19 @@ createServer(async (req, res) => {
     if (!apiKey) return send(res, 401, { needKey: true });
     if (!cache) await refresh();
     return send(res, 200, cache || {});
+  }
+
+  // Player search over the whole DB (not just the baked top list).
+  if (url === "/api/players") {
+    const q = new URL(req.url, "http://x").searchParams.get("q") || "";
+    try { return send(res, 200, { players: searchPlayers(q) }); }
+    catch (e) { return send(res, 500, { error: String(e.message || e) }); }
+  }
+  // One player's full drill-down card, built on demand.
+  if (url === "/api/player") {
+    const uid = new URL(req.url, "http://x").searchParams.get("uid") || "";
+    try { const p = playerCard(uid); return p ? send(res, 200, p) : send(res, 404, { error: "not found" }); }
+    catch (e) { return send(res, 500, { error: String(e.message || e) }); }
   }
 
   if (url === "/api/refresh" && req.method === "POST") {

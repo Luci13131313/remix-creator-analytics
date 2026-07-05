@@ -223,6 +223,20 @@
     padding:8px 12px;border-radius:10px;font-size:13px;min-width:200px}
   .search::placeholder{color:var(--mut)}
   .search:focus{outline:none;border-color:var(--lime)}
+  /* player search box + results dropdown */
+  .psearch{position:relative;margin-bottom:12px}
+  .psearch .search{width:100%;min-width:0;box-sizing:border-box}
+  .pdrop{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:40;background:var(--panel2);
+    border:1px solid var(--line);border-radius:10px;box-shadow:0 14px 34px rgba(0,0,0,.55);
+    max-height:340px;overflow:auto;display:none}
+  .pdrop.on{display:block}
+  .pdrop ul{list-style:none;margin:0;padding:4px}
+  .pdrop li{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:8px;cursor:pointer;font-size:12.5px;min-width:0}
+  .pdrop li:hover{background:rgba(182,255,0,.10)}
+  .pdrop img{width:24px;height:24px;border-radius:50%;object-fit:cover;background:#222;flex:none}
+  .pdrop .nm{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .pdrop .val{color:var(--mut);font-variant-numeric:tabular-nums;flex:none;font-size:11px}
+  .pdrop .msg{padding:11px 13px;color:var(--mut);font-size:12px}
   /* floating chart tooltip */
   .tip{position:fixed;z-index:20;display:none;pointer-events:none;background:#0b1120;border:1px solid var(--line);
     border-radius:9px;padding:7px 10px;font-size:12px;box-shadow:0 8px 30px rgba(0,0,0,.6);white-space:nowrap}
@@ -303,6 +317,10 @@
     <div class="panel" id="playersPanel">
       <div class="phead"><h3>Most active players <span>· by recorded plays · all games</span></h3>
         <button class="chip" id="morePlayers" style="display:none"></button></div>
+      <div class="psearch">
+        <input id="playerSearch" class="search" type="search" placeholder="🔎 Search players by name…" autocomplete="off" />
+        <div class="pdrop" id="playerDrop"></div>
+      </div>
       <ul class="pl" id="players"></ul>
     </div>
 
@@ -593,6 +611,42 @@ function openPlayerById(uid){
   const p=DATA.players&&DATA.players[uid];
   if(p) renderPlayerCard(p);
 }
+
+/* ---------- player search (whole DB, not just the top list) ---------- */
+let playerSearchTimer=null;
+function renderPlayerDrop(list,term){
+  const drop=$("playerDrop");
+  if(!term||term.length<2){ drop.classList.remove("on"); drop.innerHTML=""; return; }
+  if(!list.length){ drop.innerHTML=`<div class="msg">No players match “${esc(term)}”.</div>`; drop.classList.add("on"); return; }
+  drop.innerHTML="<ul>"+list.map(p=>`<li data-uid="${escA(p.uid)}"><img loading="lazy" src="${p.pfp||""}" onerror="this.style.visibility='hidden'"/>`
+    +`<span class="nm">${esc(p.username||"anon")}</span>`
+    +`<span class="val">${num(p.plays)} plays · ${p.games} ${p.games===1?"game":"games"}</span></li>`).join("")+"</ul>";
+  drop.classList.add("on");
+}
+async function doPlayerSearch(term){
+  term=(term||"").trim();
+  if(term.length<2){ renderPlayerDrop([],term); return; }
+  let list=[];
+  if(SNAPSHOT){
+    const t=term.toLowerCase();
+    list=(DATA.playerIndex||[]).filter(p=>(p.username||"").toLowerCase().includes(t)).slice(0,25);
+  } else {
+    try{ const r=await fetch("/api/players?q="+encodeURIComponent(term)); const j=await r.json(); list=j.players||[]; }catch(e){ list=[]; }
+  }
+  renderPlayerDrop(list,term);
+}
+async function openPlayerSearchResult(uid){
+  $("playerDrop").classList.remove("on");
+  if(!SNAPSHOT){
+    try{ const r=await fetch("/api/player?uid="+encodeURIComponent(uid)); if(r.ok){ renderPlayerCard(await r.json()); return; } }catch(e){}
+  }
+  // snapshot (or a live fallback): use the baked full card if we have it, else a
+  // summary from the offline index (no per-game breakdown available).
+  const baked=DATA.players&&DATA.players[uid];
+  if(baked){ renderPlayerCard(baked); return; }
+  const idx=(DATA.playerIndex||[]).find(p=>p.uid===uid);
+  if(idx) renderPlayerCard({uid:idx.uid,username:idx.username,pfp:idx.pfp,plays:idx.plays,games:idx.games,last:idx.last,rank:null,breakdown:[],partial:true});
+}
 function renderPlayerCard(p){
   const bd=p.breakdown||[];
   const rows=bd.length?bd.map(b=>`<li><img loading="lazy" src="${b.icon||""}" onerror="this.style.visibility='hidden'"/>`
@@ -600,7 +654,7 @@ function renderPlayerCard(p){
       +`<span class="rk" title="best-score rank in this game">${b.rank?("#"+b.rank+(b.outOf?` / ${num(b.outOf)}`:"")):"—"}</span>`
       +`<span class="pc">${num(b.plays)}×</span>`
       +`<span class="sc" title="best score">${num(b.best)}</span></li>`).join("")
-    :'<li class="mut">no games</li>';
+    :(p.partial?'<li class="mut">Per-game breakdown is available in the live dashboard.</li>':'<li class="mut">no games</li>');
   const rankPart=p.rank?`global activity rank #${p.rank} · `:"";
   $("modal").innerHTML=`<span class="x" onclick="closeModal()">×</span>`
     +`<h2 class="display"><img style="border-radius:50%" src="${p.pfp||""}" onerror="this.style.visibility='hidden'"/>${esc(p.username||"anon")}</h2>`
@@ -662,7 +716,12 @@ $("ov").onclick=e=>{ if(e.target.id==="ov") closeModal(); };
 // inside a game modal) to open that player's drill-down card.
 $("players").addEventListener("click",e=>{ const li=e.target.closest("li[data-uid]"); if(li) openPlayerById(li.dataset.uid); });
 $("modal").addEventListener("click",e=>{ const li=e.target.closest("li[data-uid]"); if(li) openPlayerById(li.dataset.uid); });
-document.addEventListener("keydown",e=>{ if(e.key==="Escape") closeModal(); });
+// Player search: debounced lookup + click-to-open, close on outside click / Escape.
+$("playerSearch").addEventListener("input",e=>{ const v=e.target.value; clearTimeout(playerSearchTimer); playerSearchTimer=setTimeout(()=>doPlayerSearch(v),200); });
+$("playerSearch").addEventListener("focus",e=>{ if(e.target.value.trim().length>=2) doPlayerSearch(e.target.value); });
+$("playerDrop").addEventListener("click",e=>{ const li=e.target.closest("li[data-uid]"); if(li) openPlayerSearchResult(li.dataset.uid); });
+document.addEventListener("click",e=>{ if(!e.target.closest("#playersPanel .psearch")) $("playerDrop").classList.remove("on"); });
+document.addEventListener("keydown",e=>{ if(e.key==="Escape"){ closeModal(); $("playerDrop").classList.remove("on"); } });
 window.addEventListener("resize",()=>{ if(DATA && $("app").style.display!=="none") renderCharts(); });
 
 // Range selector (delegated — the buttons are re-rendered on every trend update).
