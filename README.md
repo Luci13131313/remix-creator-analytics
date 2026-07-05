@@ -33,7 +33,9 @@ node server.mjs
   play count, best-score rank (e.g. `#5 / 4082`) and best score in each.
 - **Incremental sync** — every score is cached in a local SQLite DB
   (`analytics.db`, git-ignored). The first run backfills full history (~1 min);
-  every refresh after that only pulls scores newer than the last sync (seconds).
+  every refresh after that only pulls a small recent window (seconds). The score
+  feed is ordered by *score*, not time, so incremental refreshes bound the query
+  by date (`start_date`) rather than trying to early-stop — and dedupe the overlap.
   The store is built to stay small: each score row is **all integers** — games
   and players are referenced by a compact serial id (not their 36-char UUID / long
   handle), and timestamps are integer epoch-ms (not ISO text). Names + avatars

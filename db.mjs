@@ -70,6 +70,8 @@ export function openDb() {
     -- Only index we actually need: per-user lookups across games (drill-downs).
     -- WHERE/GROUP BY game_no is already served by the PRIMARY KEY's leading column.
     CREATE INDEX IF NOT EXISTS idx_scores_user ON scores(user_no);
+    -- Small key/value store for tool-level markers (e.g. sync-algorithm version).
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
   `);
   migrate(db);
   return db;
@@ -239,8 +241,10 @@ export function getSyncState(gameId) {
   const row = openDb()
     .prepare("SELECT last_synced_at, fully_synced FROM games WHERE id = ?")
     .get(gameId);
+  // Coerce to Number: on databases migrated from the old TEXT column, SQLite's
+  // column affinity can hand this back as a numeric string.
   return {
-    lastSyncedAt: row ? row.last_synced_at : null, // epoch ms (integer) or null
+    lastSyncedAt: row && row.last_synced_at != null ? Number(row.last_synced_at) : null, // epoch ms or null
     fullySynced: row ? !!row.fully_synced : false,
   };
 }
@@ -249,6 +253,22 @@ export function setSyncState(gameId, tsMs, fullySynced) {
   openDb()
     .prepare("UPDATE games SET last_synced_at = ?, fully_synced = ? WHERE id = ?")
     .run(tsMs ?? null, fullySynced ? 1 : 0, gameId);
+}
+
+// Force every game to re-backfill from scratch on the next sync (clears the
+// incremental watermark). Used to heal data pulled by an older, buggy sync.
+export function resetSyncState() {
+  openDb().exec("UPDATE games SET last_synced_at = NULL, fully_synced = 0;");
+}
+
+export function getMeta(key) {
+  const row = openDb().prepare("SELECT value FROM meta WHERE key = ?").get(key);
+  return row ? row.value : null;
+}
+export function setMeta(key, value) {
+  openDb()
+    .prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .run(key, value);
 }
 
 // Bulk-insert score rows (OR IGNORE dedups on the composite key — safe to re-run

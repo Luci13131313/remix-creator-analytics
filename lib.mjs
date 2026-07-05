@@ -9,8 +9,13 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import {
   upsertGame, getSyncState, setSyncState, insertScores, aggregate,
-  setStoreAvatars, checkpoint,
+  setStoreAvatars, checkpoint, resetSyncState, getMeta, setMeta,
 } from "./db.mjs";
+
+// Bump when the sync algorithm changes in a way that requires re-pulling data
+// already cached by an older version. "2" = the fix for the score-ordered feed
+// (the old time-based early-stop under-counted; force one full re-backfill).
+const SYNC_ALGO = "2";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BASE = "https://remix.gg/api/v1";
@@ -65,12 +70,17 @@ async function api(path, key) {
   return res.json();
 }
 
-// Incrementally sync one game's score feed into the DB.
-// The feed is ordered newest-first, so we walk pages from the top and stop as
-// soon as we cross into rows we already have (achieved_at < last synced). The
-// first run for a game (no prior state) walks to the very end = full backfill.
-// `maxPages` caps the *first backfill* in --fast mode; capped runs leave
-// fully_synced=0 so the UI shows a "+" until a full sync completes.
+// Sync one game's score feed into the DB.
+//
+// IMPORTANT: the /scores feed is ordered by SCORE (descending), NOT by time — so
+// we cannot early-stop by timestamp. Two paths:
+//   * First backfill (no prior full sync): walk the entire feed to the end and
+//     store everything. `maxPages` caps this in --fast mode (leaves fully_synced=0
+//     so the UI shows a "+" until a full sync completes).
+//   * Incremental (already fully backfilled): bound the query by date with
+//     `start_date=<day of last sync>` and read that whole (small) window. New
+//     scores are always more recent than our watermark, so this day-and-after
+//     window captures them all; OR IGNORE dedups the overlap.
 async function syncGame(game, key, { maxPages = Infinity }) {
   const gid = game.id;
   // Store/refresh the game record (map API's appImageUrl -> icon).
@@ -83,24 +93,26 @@ async function syncGame(game, key, { maxPages = Infinity }) {
   });
 
   const { lastSyncedAt, fullySynced } = getSyncState(gid); // lastSyncedAt = epoch ms
+  const incremental = fullySynced && !!lastSyncedAt;
+  // API accepts date granularity only (YYYY-MM-DD, UTC). Refetch from the last
+  // synced day onward — we already have earlier-that-day rows (deduped on insert).
+  const startDate = incremental ? new Date(lastSyncedAt).toISOString().slice(0, 10) : null;
+
   let cursor = null;
   let pages = 0;
-  let reachedKnown = false;
   let drainedFeed = false;
   let newMax = lastSyncedAt; // highest ts (epoch ms) we end up with
   let added = 0;
 
   for (;;) {
     let p = `/games/${gid}/scores?limit=${PAGE}`;
+    if (startDate) p += "&start_date=" + startDate;
     if (cursor) p += "&cursor=" + cursor;
     const d = await api(p, key);
 
     const batch = [];
     for (const s of d.scores) {
       const ts = Date.parse(s.achieved_at); // ISO text -> epoch ms
-      // Descending order: once we drop below the last synced timestamp,
-      // everything beyond is already stored — flag and stop after this page.
-      if (lastSyncedAt && ts < lastSyncedAt) { reachedKnown = true; continue; }
       const u = s.user || {};
       batch.push({
         game_id: gid,
@@ -116,14 +128,13 @@ async function syncGame(game, key, { maxPages = Infinity }) {
 
     cursor = d.next_cursor;
     pages++;
-    if (reachedKnown) break;        // caught up to known territory
-    if (!cursor) { drainedFeed = true; break; } // hit the end of the feed
-    if (pages >= maxPages) break;   // fast-mode cap on first backfill
+    if (!cursor) { drainedFeed = true; break; }     // read the whole feed/window
+    if (!incremental && pages >= maxPages) break;   // fast-mode cap on first backfill only
   }
 
-  // fully_synced becomes true once we've ever walked the whole feed, OR if this
-  // was an incremental run that caught up to already-complete data.
-  const nowFull = fullySynced || drainedFeed || (reachedKnown && !!lastSyncedAt);
+  // Fully synced once we've drained an unbounded first backfill, or on any
+  // incremental run (which reads its whole date window).
+  const nowFull = fullySynced || incremental || drainedFeed;
   setSyncState(gid, newMax || lastSyncedAt, nowFull);
   return { gid, added, fullySynced: nowFull };
 }
@@ -161,6 +172,14 @@ export async function sync(opts = {}) {
   const key = opts.key || readKey();
   const { games } = await api("/games", key);
   const maxPages = full ? Infinity : 60;
+
+  // One-time heal: an older sync early-stopped on the score-ordered feed and
+  // missed scores. Clear every game's watermark so this run re-backfills fully;
+  // subsequent runs use the correct date-window incremental.
+  if (getMeta("sync_algo") !== SYNC_ALGO) {
+    resetSyncState();
+    setMeta("sync_algo", SYNC_ALGO);
+  }
 
   // Keep every game record current (so a game that gets unpublished flips to
   // draft), but only pull scores for — and count — actually-published games.
