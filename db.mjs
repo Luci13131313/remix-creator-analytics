@@ -546,6 +546,33 @@ export function aggregate({ generatedAt }) {
   const totalPlays = d.prepare("SELECT COUNT(*) n FROM scores").get().n;
   const globalUnique = d.prepare("SELECT COUNT(DISTINCT user_no) n FROM scores").get().n;
 
+  // New players per day: bucket each player's first-ever recorded score by day.
+  // Powers the "New players over time" acquisition chart.
+  const newPlayersDaily = Object.create(null);
+  for (const r of d.prepare(`
+    SELECT strftime('%Y-%m-%d', firstTs/1000, 'unixepoch') day, COUNT(*) n
+    FROM (SELECT user_no, MIN(ts) firstTs FROM scores GROUP BY user_no)
+    GROUP BY day`).all())
+    newPlayersDaily[r.day] = r.n;
+
+  // Global recent-activity feed (who played what, most recent first) — a small
+  // cross-game slice for the "Recent activity" popup. Resolve game name/icon from
+  // a full game map (drafts included — activity is activity).
+  const gmap = new Map(
+    d.prepare("SELECT game_no, id, name, icon FROM games").all().map((g) => [g.game_no, g])
+  );
+  const recentActivity = d.prepare(`
+    SELECT s.ts, s.score, s.game_no, u.user_id uid, u.username, u.pfp
+    FROM scores s JOIN users u ON u.user_no = s.user_no
+    ORDER BY s.ts DESC LIMIT 60`).all().map((r) => {
+    const g = gmap.get(r.game_no) || {};
+    return {
+      at: iso(r.ts), score: r.score,
+      game: g.name || null, icon: g.icon || null, gameId: g.id || null,
+      uid: r.uid, username: r.username, pfp: r.pfp,
+    };
+  });
+
   // Reusable per-player builders, shared by the global most-active list and by
   // the per-player drill-down cards baked into `players`. Keyed by integer
   // user_no; identity resolved from `users`.
@@ -620,6 +647,8 @@ export function aggregate({ generatedAt }) {
     anyCapped: detail.some((g) => g.capped),
     dailyAll,
     hourAll,
+    newPlayersDaily,
+    recentActivity,
     games: detail,
     topPlayers: globalTopPlayers,
     players,

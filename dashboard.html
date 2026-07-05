@@ -115,6 +115,16 @@
   .card .s{color:var(--mut);font-size:11px;margin-top:3px}
   .card.hero:after{content:"";position:absolute;right:-30px;top:-30px;width:90px;height:90px;border-radius:50%;
     background:radial-gradient(circle,rgba(182,255,0,.22),transparent 70%)}
+  .card.clickable{cursor:pointer;transition:border-color .12s,transform .12s}
+  .card.clickable:hover{border-color:var(--lime);transform:translateY(-1px)}
+  .card .more{float:right;color:var(--mut);font-size:12px;font-weight:400}
+  .card.clickable:hover .more{color:var(--lime)}
+  /* global recent-activity feed (in the Plays popup) */
+  .actfeed li{gap:9px}
+  .actfeed .act{color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+  .actfeed .act b{color:var(--txt);font-weight:600}
+  .actfeed .nm{flex:none;max-width:120px}
+  .actfeed .sc{margin-left:auto}
 
   .grid2{display:grid;grid-template-columns:1.5fr 1fr;gap:13px;margin-bottom:16px}
   @media(max-width:820px){.grid2{grid-template-columns:1fr}.cards{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}}
@@ -359,6 +369,7 @@ let playersShown=20;           // rows visible in the "Most active players" list
 let searchTerm="";             // games-table name filter
 const RANGES=[["7","7D"],["30","30D"],["90","90D"],["365","1Y"],["all","ALL"]];
 let gameRange="all";           // window for the "Top games" ranking (24h/7d/30d/all)
+let npRange="90";              // window for the "New players over time" popup chart
 const GAME_RANGES=[["24h","24H"],["7d","7D"],["30d","30D"],["all","ALL"]];
 const GAME_FIELD={"24h":"plays24h","7d":"plays7d","30d":"plays30d","all":"plays"};
 
@@ -527,15 +538,18 @@ function renderCards(){
   const d=DATA, top=d.games[0];
   const d24n=lastAll(1), d24p=sumWindow(d.dailyAll,1,1);
   const d7n=lastAll(7),  d7p=sumWindow(d.dailyAll,7,7);
+  const npd=d.newPlayersDaily||{};
+  const new7=lastDays(npd,7);
   const C=[
     ["Live games",num(d.totalGames),"",0],
     ["Total plays",comp(d.totalPlays),"recorded scores",1],
-    ["Unique players",comp(d.globalUnique),"across all games",1],
-    ["Plays · 24h",num(d24n),("vs prev day"+deltaBadge(d24n,d24p)),0],
+    ["Unique players",comp(d.globalUnique),(new7?`+${num(new7)} new · 7d`:"across all games"),1,"newplayers"],
+    ["Plays · 24h",num(d24n),("vs prev day"+deltaBadge(d24n,d24p)),0,"activity"],
     ["Plays · 7d",num(d7n),("vs prev 7d"+deltaBadge(d7n,d7p)),0],
     ["Most played",top?top.name:"—",top?comp(top.plays)+" plays":"",0],
   ];
-  $("cards").innerHTML=C.map((c,i)=>`<div class="card${i<3?" hero":""}"><div class="k">${c[0]}</div>`
+  $("cards").innerHTML=C.map((c,i)=>`<div class="card${i<3?" hero":""}${c[4]?" clickable":""}"${c[4]?` onclick="openCardModal('${c[4]}')"`:""}>`
+    +`<div class="k">${c[0]}${c[4]?' <span class="more" title="click for detail">↗</span>':''}</div>`
     +`<div class="v${c[3]?" lime":""}">${esc(String(c[1]))}</div><div class="s">${c[2]}</div></div>`).join("");
 }
 function renderTopGames(){
@@ -609,7 +623,10 @@ function renderPlayers(){
 // Used by both the global most-active list and the names inside a game modal.
 function openPlayerById(uid){
   const p=DATA.players&&DATA.players[uid];
-  if(p) renderPlayerCard(p);
+  if(p){ renderPlayerCard(p); return; }
+  // Not in the baked top-list map (e.g. someone from the activity feed): build
+  // the card live (server) or fall back to the offline index (snapshot).
+  openPlayerSearchResult(uid);
 }
 
 /* ---------- player search (whole DB, not just the top list) ---------- */
@@ -707,6 +724,52 @@ function openModal(g){
 }
 function closeModal(){ $("ov").classList.remove("on"); }
 
+/* ---------- overview-card popups ---------- */
+function openCardModal(kind){
+  if(kind==="newplayers") openNewPlayers();
+  else if(kind==="activity") openActivity();
+}
+// Busiest single day for an arbitrary day->count map within the last `days`.
+function peakOf(daily,days){ const end=refDate(); let best=null;
+  for(let i=days-1;i>=0;i--){ const d=new Date(end); d.setUTCDate(d.getUTCDate()-i); const v=daily[d.toISOString().slice(0,10)]||0; if(!best||v>best.v) best={d:new Date(d),v}; } return best; }
+// "New players over time" — first-ever recorded score per player, bucketed by day.
+function openNewPlayers(){
+  const npd=DATA.newPlayersDaily||{};
+  $("modal").innerHTML=`<span class="x" onclick="closeModal()">×</span>`
+    +`<h2 class="display">New players over time</h2>`
+    +`<div class="meta">each player counted on their first-ever recorded score · <span id="npLbl"></span></div>`
+    +`<div class="phead" style="justify-content:flex-end;margin:10px 0 0"><div class="seg" id="npSeg"></div></div>`
+    +`<canvas id="npChart" height="150"></canvas><div class="peak" id="npPeak"></div>`
+    +`<div class="mstats" style="margin-top:12px">`+card("Total players",num(DATA.globalUnique))
+    +card("New · 24h",num(lastDays(npd,1)))+card("New · 7d",num(lastDays(npd,7)))+card("New · 30d",num(lastDays(npd,30)))+`</div>`;
+  $("ov").classList.add("on");
+  drawNewPlayers();
+}
+function drawNewPlayers(){
+  const npd=DATA.newPlayersDaily||{};
+  const days = npRange==="all" ? spanDays() : Number(npRange);
+  $("npSeg").innerHTML=RANGES.map(([v,l])=>`<button data-np="${v}" class="${v===npRange?"on":""}">${l}</button>`).join("");
+  $("npLbl").textContent = npRange==="all"?"all time":npRange==="365"?"last 12 months":"last "+npRange+" days";
+  const pk=peakOf(npd,days);
+  $("npPeak").innerHTML = pk&&pk.v ? `🔥 Best day &middot; <b>${fmtDay(pk.d)}</b> &middot; ${num(pk.v)} new players` : "";
+  requestAnimationFrame(()=>{ areaChart($("npChart"),buildSeries(npd,days),150); });
+}
+// "Recent activity" — who played what, most recent first, across all games.
+function openActivity(){
+  const a=DATA.recentActivity||[];
+  const rows=a.length?a.map(r=>`<li${r.uid?` data-uid="${escA(r.uid)}"`:""} style="cursor:pointer">`
+      +`<img loading="lazy" src="${r.pfp||""}" onerror="this.style.visibility='hidden'"/>`
+      +`<span class="nm">${esc(r.username||"anon")}</span>`
+      +`<span class="act">played <b>${esc(r.game||"—")}</b></span>`
+      +`<span class="sc">${num(r.score)}</span><span class="ago">${ago(r.at)}</span></li>`).join("")
+    :'<li class="mut">no recent activity</li>';
+  $("modal").innerHTML=`<span class="x" onclick="closeModal()">×</span>`
+    +`<h2 class="display">Recent activity</h2>`
+    +`<div class="meta">who played what · most recent first · across all games</div>`
+    +`<ul class="feed actfeed" style="margin-top:12px">${rows}</ul>`;
+  $("ov").classList.add("on");
+}
+
 /* ---------- sorting / events ---------- */
 document.querySelectorAll("th[data-k]").forEach(th=>{ th.onclick=()=>{ const k=th.dataset.k;
   if(sortKey===k) sortDir*=-1; else { sortKey=k; sortDir=k==="name"?1:-1; }
@@ -716,6 +779,8 @@ $("ov").onclick=e=>{ if(e.target.id==="ov") closeModal(); };
 // inside a game modal) to open that player's drill-down card.
 $("players").addEventListener("click",e=>{ const li=e.target.closest("li[data-uid]"); if(li) openPlayerById(li.dataset.uid); });
 $("modal").addEventListener("click",e=>{ const li=e.target.closest("li[data-uid]"); if(li) openPlayerById(li.dataset.uid); });
+// Range selector inside the "New players over time" popup (buttons re-rendered each draw).
+$("modal").addEventListener("click",e=>{ const b=e.target.closest("button[data-np]"); if(!b) return; npRange=b.dataset.np; drawNewPlayers(); });
 // Player search: debounced lookup + click-to-open, close on outside click / Escape.
 $("playerSearch").addEventListener("input",e=>{ const v=e.target.value; clearTimeout(playerSearchTimer); playerSearchTimer=setTimeout(()=>doPlayerSearch(v),200); });
 $("playerSearch").addEventListener("focus",e=>{ if(e.target.value.trim().length>=2) doPlayerSearch(e.target.value); });
