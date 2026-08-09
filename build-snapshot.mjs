@@ -15,7 +15,9 @@ const data = await fetchAll({
   full,
   avatars,
   onProgress: (done, total, r) =>
-    console.log(`  [${done}/${total}] synced (+${r.added} new${r.fullySynced ? "" : ", partial"})`),
+    console.log(`  [${done}/${total}] ${r.error
+      ? `FAILED (${r.error}) — retried next run`
+      : `synced (+${r.added} new${r.metricDays ? ` · ${r.metricDays.filled} metric day(s) filled` : ""})`}`),
 });
 
 // Bake a lightweight index of every player so the static snapshot's player

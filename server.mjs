@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { fetchAll, validateKey, readKey, saveKeyToEnv } from "./lib.mjs";
-import { searchPlayers, playerCard } from "./db.mjs";
+import { searchPlayers, playerCard, aggregate, totalScoreRows } from "./db.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const arg = (flag, def) => {
@@ -40,7 +40,14 @@ async function refresh() {
   try {
     cache = await fetchAll({ full: FULL, avatars: AVATARS, key: apiKey });
     lastError = null;
+    const bad = cache.syncFailed || [];
     console.log(`[refresh] ${cache.totalGames} games · ${cache.totalPlays} scores · ${cache.globalUnique} players (${((Date.now() - t) / 1000).toFixed(1)}s)`);
+    // Partial failures are a warning, not an error: we still have data to serve,
+    // and the affected games retry on the next refresh.
+    if (bad.length) console.warn(`[refresh] ${bad.length} game(s) not refreshed this run: ${bad.map((b) => b.name).join(", ")}`);
+    if (cache.truePlays != null)
+      console.log(`[refresh] true plays: ${cache.truePlays} · ${Math.round((cache.totalSeconds || 0) / 3600)}h played`
+        + (cache.metricDaysLeft ? ` · ${cache.metricDaysLeft} day(s) of history still to fill` : " · daily history complete"));
   } catch (e) {
     lastError = String(e.message || e);
     console.error("[refresh] failed:", lastError);
@@ -70,9 +77,15 @@ createServer(async (req, res) => {
   const url = req.url.split("?")[0];
 
   if (url === "/api/status") {
+    // hasStored: the local DB already holds rows we can render right now, even
+    // though this run's sync hasn't finished. The client uses it to open the
+    // panel immediately instead of sitting on the loading screen.
+    let hasStored = false;
+    try { hasStored = totalScoreRows() > 0; } catch {}
     return send(res, 200, {
       hasKey: !!apiKey,
       hasData: !!cache,
+      hasStored,
       refreshing,
       generatedAt: cache?.generatedAt || null,
       error: lastError,
@@ -94,7 +107,22 @@ createServer(async (req, res) => {
 
   if (url === "/api/data") {
     if (!apiKey) return send(res, 401, { needKey: true });
-    if (!cache) await refresh();
+    // Everything the dashboard renders comes out of the local DB, so if we have
+    // stored rows we can answer instantly and let the sync catch up in the
+    // background — no reason to make the panel wait on the network. Only a
+    // genuinely empty DB has to block on the first refresh.
+    if (!cache) {
+      let rows = 0;
+      try { rows = totalScoreRows(); } catch {}
+      if (rows > 0) {
+        refresh(); // background; picks up on the next poll
+        const data = aggregate({ generatedAt: new Date().toISOString() });
+        data.full = FULL;
+        data.stale = true; // a sync is in flight; the client re-polls
+        return send(res, 200, data);
+      }
+      await refresh();
+    }
     return send(res, 200, cache || {});
   }
 

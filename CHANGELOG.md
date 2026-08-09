@@ -1,0 +1,83 @@
+# Changelog
+
+## 2.0.0 — 2026-08-09
+
+### Why you must update
+
+Remix changed their creator API, and **v1.x can no longer sync at all** — it
+dies on the first refresh with `d.scores is not iterable`:
+
+- `GET /games/:id/scores` is no longer a score feed. It now returns **aggregate
+  play metrics**: `plays`, `qualified_plays`, `completed_plays`,
+  `total_seconds`, and a per-platform split.
+- Per-player rows moved to `GET /games/:id/leaderboard`, which returns **one
+  entry per player** (their best score), is **hard-capped at 100 entries**, and
+  ignores every pagination parameter. Only `start_date`/`end_date` filters work.
+
+The silver lining: the new metrics endpoint reports **every** play — including
+plays that never reached game-over, which the old score feed never saw. Your
+play counts will **go up** after updating (ours went from 341.7K recorded
+scores to 376.6K true plays), and they now match the figure remix.gg shows on
+your profile.
+
+### Upgrading
+
+```bash
+git pull
+node server.mjs
+```
+
+Nothing else. Your existing `analytics.db` is kept — all previously collected
+history stays, new tables are added automatically. The first refresh re-walks
+the last 30 days of leaderboards (a few minutes), then progressively backfills
+daily metric history in the background (~45 days per game per refresh; the
+banner shows how many days are left). The panel opens immediately from your
+stored data while that runs.
+
+**Requires Node 22.13+** (the built-in `node:sqlite`). This was always true
+since the SQLite storage landed, but `package.json` wrongly said `>=18` — now
+fixed.
+
+### New
+
+- **True play counts** — headline numbers come from Remix's own metrics and
+  match your remix.gg profile. Score-derived counts are demoted to
+  "score records" (visible in tooltips, the plays modal, and the CSV).
+- **Play time** — total hours played and average seconds per play, overall and
+  per game.
+- **Completion rate** — how many plays reached game-over, overall and per game.
+- **Plays by platform** — web / iOS / Android / Telegram / Farcaster / World…
+  as a panel, in each game's drill-down, and in the new "Plays · the full
+  picture" modal (click the Total plays card).
+- **Estimated player play time** — player cards show `≈` time per game and in
+  total, estimated as recorded plays × that game's average play length (the API
+  has no per-player time, so it's clearly labelled an estimate).
+- **Daily true-play charts** — the trend, sparklines and per-game daily charts
+  plot real plays for every day the backfill has reached, falling back to score
+  counts for older days (the banner says how much is left).
+- **Instant open** — the server answers from the local DB immediately and syncs
+  in the background ("⟳ syncing…" in the header), instead of blocking the panel
+  on the first network refresh.
+- **Adaptive rate-limit pacing** — the API rate-limits aggressively and sends
+  no rate-limit headers; the sync now tunes its own request spacing (widens on
+  429, eases back on success) and one failing game no longer aborts the whole
+  refresh — it's skipped and retried next round.
+
+### Changed / breaking
+
+- **CSV export columns changed**: `Plays` is now true plays; new columns
+  `Score records`, `Completed plays`, `Play time (hours)`.
+- **"capped" pills and `+` suffixes are gone** wherever true metrics exist —
+  the count is exact, so there is nothing to hedge.
+- **Player-name lists are explicitly top-100-per-day.** The API cap means that
+  on a day a game had more than 100 distinct players, the *names* are that
+  day's top 100 while the *counts* stay complete. The banner explains this
+  honestly instead of the old "true total higher" hedge.
+- `--fast` now means a 7-day first backfill (was: a page cap on the old feed).
+
+### Still not possible (API limits, not ours)
+
+- Per-player playtime (only per-game aggregates exist — hence the estimate).
+- Reading past the 100-entry leaderboard cap.
+- Likes, favourites, comments, ratings, remix counts, shares, revenue,
+  retention — no endpoint exposes them.

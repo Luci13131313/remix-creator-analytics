@@ -70,6 +70,32 @@ export function openDb() {
     -- Only index we actually need: per-user lookups across games (drill-downs).
     -- WHERE/GROUP BY game_no is already served by the PRIMARY KEY's leading column.
     CREATE INDEX IF NOT EXISTS idx_scores_user ON scores(user_no);
+    -- True play metrics, from the API's aggregate endpoint. Score rows can only
+    -- ever be a floor (the leaderboard gives one best score per player per day,
+    -- and a play that never reaches game-over records nothing at all) — these
+    -- are the real counts. The all-time row is the number remix.gg displays.
+    CREATE TABLE IF NOT EXISTS game_metrics (
+      game_no    INTEGER PRIMARY KEY,
+      plays      INTEGER,
+      qualified  INTEGER,
+      completed  INTEGER,
+      seconds    INTEGER,
+      platforms  TEXT,           -- JSON [{platform, plays, qualified, completed, seconds}]
+      updated_at INTEGER
+    );
+    -- The same metrics sliced per UTC day, so charts can plot real plays rather
+    -- than recorded scores. Filled progressively (the API has no bulk series
+    -- endpoint — it is one request per game per day), so a day that isn't here
+    -- yet falls back to the score-derived series in the dashboard.
+    CREATE TABLE IF NOT EXISTS game_metrics_daily (
+      game_no   INTEGER NOT NULL,
+      day       TEXT NOT NULL,   -- 'YYYY-MM-DD' (UTC)
+      plays     INTEGER,
+      qualified INTEGER,
+      completed INTEGER,
+      seconds   INTEGER,
+      PRIMARY KEY (game_no, day)
+    );
     -- Small key/value store for tool-level markers (e.g. sync-algorithm version).
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
   `);
@@ -261,6 +287,54 @@ export function resetSyncState() {
   openDb().exec("UPDATE games SET last_synced_at = NULL, fully_synced = 0;");
 }
 
+// --- True play metrics (see the game_metrics tables above) ---
+
+// Store a game's all-time metrics block, as returned by the API.
+export function upsertGameMetrics(gameId, m) {
+  const gno = gameNo(gameId);
+  if (gno == null) return;
+  openDb().prepare(`
+    INSERT INTO game_metrics (game_no, plays, qualified, completed, seconds, platforms, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(game_no) DO UPDATE SET
+      plays = excluded.plays, qualified = excluded.qualified,
+      completed = excluded.completed, seconds = excluded.seconds,
+      platforms = excluded.platforms, updated_at = excluded.updated_at
+  `).run(gno, m.plays ?? 0, m.qualified ?? 0, m.completed ?? 0, m.seconds ?? 0,
+         m.platforms ? JSON.stringify(m.platforms) : null, Date.now());
+}
+
+// Store one day's metrics for a game.
+export function upsertDailyMetrics(gameId, day, m) {
+  const gno = gameNo(gameId);
+  if (gno == null) return;
+  openDb().prepare(`
+    INSERT INTO game_metrics_daily (game_no, day, plays, qualified, completed, seconds)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(game_no, day) DO UPDATE SET
+      plays = excluded.plays, qualified = excluded.qualified,
+      completed = excluded.completed, seconds = excluded.seconds
+  `).run(gno, day, m.plays ?? 0, m.qualified ?? 0, m.completed ?? 0, m.seconds ?? 0);
+}
+
+// Which days we already hold for a game, so the sync can skip them.
+export function storedMetricDays(gameId) {
+  const gno = gameNo(gameId);
+  if (gno == null) return new Set();
+  return new Set(
+    openDb().prepare("SELECT day FROM game_metrics_daily WHERE game_no = ?").all(gno).map((r) => r.day)
+  );
+}
+
+// How much of the daily-metric history is filled in, for progress reporting.
+export function metricsCoverage() {
+  const d = openDb();
+  return {
+    games: d.prepare("SELECT COUNT(*) n FROM game_metrics").get().n,
+    days: d.prepare("SELECT COUNT(*) n FROM game_metrics_daily").get().n,
+  };
+}
+
 export function getMeta(key) {
   const row = openDb().prepare("SELECT value FROM meta WHERE key = ?").get(key);
   return row ? row.value : null;
@@ -339,6 +413,18 @@ export function searchPlayers(q, limit = 25) {
   }));
 }
 
+// Average true play length per game (seconds/plays from the metrics table),
+// used to ESTIMATE per-player time. The API only reports playtime as a per-game
+// aggregate — there is no per-player figure anywhere — so player time is always
+// an estimate: their recorded plays × the game's average play length. Anything
+// that displays it must say so.
+function avgSecsMap() {
+  const m = new Map();
+  for (const r of openDb().prepare("SELECT game_no, plays, seconds FROM game_metrics").all())
+    if (r.plays > 0 && r.seconds != null) m.set(r.game_no, r.seconds / r.plays);
+  return m;
+}
+
 // Build one player's full drill-down card on demand (summary + per-game
 // breakdown with best-score rank). Used by the live server so search results for
 // ANY of the ~28k players open a complete card without baking them all.
@@ -356,8 +442,13 @@ export function playerCard(uid) {
   const betterStmt = d.prepare(`SELECT COUNT(*) n FROM (
                                   SELECT MAX(score) b FROM scores WHERE game_no = ? GROUP BY user_no
                                 ) WHERE b > ?`);
+  const avg = avgSecsMap();
+  let estSeconds = null;
   const breakdown = perGame.map((b) => {
     const g = gameInfo.get(b.game_no) || {};
+    const a = avg.get(b.game_no);
+    const est = a != null ? Math.round(b.plays * a) : null;
+    if (est != null) estSeconds = (estSeconds || 0) + est;
     return {
       name: g.name || String(b.game_no),
       icon: g.icon || null,
@@ -366,11 +457,13 @@ export function playerCard(uid) {
       rank: betterStmt.get(b.game_no, b.best).n + 1,
       outOf: outOfStmt.get(b.game_no).n,
       last: iso(b.last),
+      estSeconds: est,
     };
   });
   return {
     uid: u.user_id, username: u.username, pfp: u.pfp,
     plays: s.plays, games: s.games, last: iso(s.last), rank: null,
+    estSeconds,
     breakdown,
   };
 }
@@ -432,6 +525,12 @@ export function aggregate({ generatedAt }) {
            SUM(ts >= ?) d30
     FROM scores GROUP BY game_no`).all(w24, w7, w30))
     win[r.game_no] = { h24: r.h24 || 0, d7: r.d7 || 0, d30: r.d30 || 0 };
+
+  // True play metrics, where we have them. `plays` below stays score-derived (a
+  // floor) because a lot of the UI is built on it; `truePlays` and friends carry
+  // the real numbers alongside, and the dashboard prefers them when present.
+  const metricRow = d.prepare("SELECT * FROM game_metrics WHERE game_no = ?");
+  const metricDays = d.prepare("SELECT day, plays, seconds, completed FROM game_metrics_daily WHERE game_no = ?");
 
   const detail = games.map((g) => {
     const gno = g.game_no;
@@ -502,6 +601,19 @@ export function aggregate({ generatedAt }) {
       }));
 
     const w = win[gno] || { h24: 0, d7: 0, d30: 0 };
+
+    const mr = metricRow.get(gno);
+    let platforms = null;
+    if (mr && mr.platforms) { try { platforms = JSON.parse(mr.platforms); } catch { platforms = null; } }
+    // Real plays per day, for the charts. Days not yet filled are simply absent —
+    // the dashboard falls back to the score-derived series for those.
+    const dailyPlays = Object.create(null);
+    const dailySeconds = Object.create(null);
+    for (const r of metricDays.all(gno)) {
+      dailyPlays[r.day] = r.plays;
+      dailySeconds[r.day] = r.seconds;
+    }
+
     return {
       id: g.id,
       name: g.name,
@@ -509,6 +621,13 @@ export function aggregate({ generatedAt }) {
       liveVersionId: g.live_version_id || null,
       createdAt: g.created_at || null,
       plays: base.plays,
+      truePlays: mr ? mr.plays : null,
+      trueQualified: mr ? mr.qualified : null,
+      trueCompleted: mr ? mr.completed : null,
+      seconds: mr ? mr.seconds : null,
+      platforms,
+      dailyPlays,
+      dailySeconds,
       plays24h: w.h24,
       plays7d: w.d7,
       plays30d: w.d30,
@@ -583,10 +702,14 @@ export function aggregate({ generatedAt }) {
   const perGameStmt = d.prepare(`SELECT game_no, COUNT(*) plays, MAX(score) best, MAX(ts) last
                                  FROM scores WHERE user_no = ? GROUP BY game_no
                                  ORDER BY plays DESC, best DESC`);
+  // Per-game average play length, for the estimated player-time figures (the
+  // API has no per-player time — see avgSecsMap).
+  const avgSecs = avgSecsMap();
   const buildBreakdown = (userNo) =>
     perGameStmt.all(userNo).map((b) => {
       const gr = gameRank[b.game_no];
       const standing = gr && gr.ranks.get(userNo);
+      const a = avgSecs.get(b.game_no);
       return {
         name: gr ? gr.name : String(b.game_no),
         icon: gr ? gr.icon : null,
@@ -595,16 +718,22 @@ export function aggregate({ generatedAt }) {
         rank: standing ? standing.rank : null,
         outOf: gr ? gr.total : null,
         last: iso(b.last),
+        estSeconds: a != null ? Math.round(b.plays * a) : null,
       };
     });
   // Full drill-down card for one player. `rank` = global most-active rank if known.
   const buildPlayer = (userNo, rank = null) => {
     const id = idNameStmt.get(userNo) || {};
     const s = summaryStmt.get(userNo) || { plays: 0, games: 0, last: null };
+    const breakdown = buildBreakdown(userNo);
+    let estSeconds = null;
+    for (const b of breakdown)
+      if (b.estSeconds != null) estSeconds = (estSeconds || 0) + b.estSeconds;
     return {
       uid: id.user_id, username: id.username, pfp: id.pfp,
       plays: s.plays, games: s.games, last: iso(s.last), rank,
-      breakdown: buildBreakdown(userNo),
+      estSeconds,
+      breakdown,
     };
   };
 
@@ -638,12 +767,44 @@ export function aggregate({ generatedAt }) {
     }
   }
 
+  // Cross-game true-metric totals. A game whose metrics haven't been fetched yet
+  // simply doesn't contribute, so these stay honest while a backfill is running.
+  let truePlaysTotal = 0, trueCompletedTotal = 0, secondsTotal = 0, withMetrics = 0;
+  const platformTotals = Object.create(null);
+  const dailyPlaysAll = Object.create(null);
+  const dailySecondsAll = Object.create(null);
+  for (const g of detail) {
+    if (g.truePlays != null) {
+      truePlaysTotal += g.truePlays;
+      trueCompletedTotal += g.trueCompleted || 0;
+      secondsTotal += g.seconds || 0;
+      withMetrics++;
+    }
+    for (const p of g.platforms || [])
+      platformTotals[p.platform] = (platformTotals[p.platform] || 0) + (p.plays || 0);
+    for (const day of Object.keys(g.dailyPlays))
+      dailyPlaysAll[day] = (dailyPlaysAll[day] || 0) + g.dailyPlays[day];
+    for (const day of Object.keys(g.dailySeconds))
+      dailySecondsAll[day] = (dailySecondsAll[day] || 0) + g.dailySeconds[day];
+  }
+  const platformsAll = Object.entries(platformTotals)
+    .map(([platform, plays]) => ({ platform, plays }))
+    .sort((a, b) => b.plays - a.plays);
+
   return {
     generatedAt: generatedAt || null,
     full: true,
     totalGames: detail.length,
     totalPlays,
     globalUnique,
+    // True metrics (null until the first metrics sync has run).
+    truePlays: withMetrics ? truePlaysTotal : null,
+    trueCompleted: withMetrics ? trueCompletedTotal : null,
+    totalSeconds: withMetrics ? secondsTotal : null,
+    metricGames: withMetrics,
+    platformsAll,
+    dailyPlaysAll,
+    dailySecondsAll,
     anyCapped: detail.some((g) => g.capped),
     dailyAll,
     hourAll,

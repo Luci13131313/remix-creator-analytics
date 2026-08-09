@@ -140,6 +140,10 @@
   .tg .track{flex:1;height:9px;background:#04060d;border-radius:6px;overflow:hidden}
   .tg .fill{height:100%;background:linear-gradient(90deg,#7aad00,var(--lime));border-radius:6px}
   .tg .val{width:48px;text-align:right;color:var(--mut);font-variant-numeric:tabular-nums;flex:none}
+  /* platform breakdown reuses the top-games bars, with room for a share % */
+  .tg.plat .nm{width:86px}
+  .tg.plat .val{width:96px}
+  .tg.plat .val b{color:var(--txt);font-weight:600}
 
   .pl{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:8px 26px}
   @media(max-width:760px){.pl{grid-template-columns:1fr}}
@@ -161,6 +165,8 @@
   .pg .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .pg .rk{width:78px;text-align:right;color:var(--lime);font-weight:600;font-variant-numeric:tabular-nums;flex:none}
   .pg .pc{width:62px;text-align:right;color:var(--mut);font-variant-numeric:tabular-nums;flex:none}
+  .pg .tm{width:64px;text-align:right;color:var(--mut);font-variant-numeric:tabular-nums;flex:none}
+  @media(max-width:560px){.pg .tm{display:none}}
   .pg .sc{width:80px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;flex:none}
   .pg .hd{color:var(--mut);font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;border:none;padding-bottom:3px}
 
@@ -294,7 +300,7 @@
       <button class="ibtn" id="refresh">↻ Refresh</button>
     </header>
 
-    <div class="note"><span>⚡</span><span>These <b>Play</b> counts are not every play — they're the number of <b>recorded scores</b>. Games played without reaching game-over, or played through remix.gg, don't create a leaderboard / score record, so real plays are higher than shown.</span></div>
+    <div class="note" id="note"><span>⚡</span><span id="noteTxt"></span></div>
 
     <div class="cards" id="cards"></div>
 
@@ -322,6 +328,11 @@
         <h3>Players vs plays <span>· top 8</span></h3>
         <canvas id="pvs" height="120"></canvas>
       </div>
+    </div>
+
+    <div class="panel" id="platPanel" style="display:none">
+      <h3>Plays by platform <span>· all games · all time</span></h3>
+      <ul class="tg plat" id="platList"></ul>
     </div>
 
     <div class="panel" id="playersPanel">
@@ -372,6 +383,7 @@ let gameRange="all";           // window for the "Top games" ranking (24h/7d/30d
 let npRange="90";              // window for the "New players over time" popup chart
 const GAME_RANGES=[["24h","24H"],["7d","7D"],["30d","30D"],["all","ALL"]];
 const GAME_FIELD={"24h":"plays24h","7d":"plays7d","30d":"plays30d","all":"plays"};
+const WIN_DAYS={"24h":1,"7d":7,"30d":30};
 
 const LIME="#B6FF00", GRID="#1b2438", MUT="#7f8ca8";
 const nf=new Intl.NumberFormat("en-US");
@@ -394,7 +406,7 @@ function fmtDay(d){ return d.toLocaleDateString(undefined,{day:"numeric",month:"
 // Sum `len` days of plays ending `endAgo` days before the reference date.
 function sumWindow(daily,endAgo,len){ const ref=refDate(); let t=0; for(let i=0;i<len;i++){ const d=new Date(ref); d.setUTCDate(d.getUTCDate()-endAgo-i); t+=daily[d.toISOString().slice(0,10)]||0; } return t; }
 // Full span (in days) covered by the daily data, oldest record -> reference date.
-function spanDays(){ const keys=Object.keys(DATA.dailyAll); if(!keys.length) return 30;
+function spanDays(){ const keys=Object.keys(DATA._daily||DATA.dailyAll); if(!keys.length) return 30;
   const min=keys.reduce((a,b)=>a<b?a:b); const days=Math.round((refDate()-new Date(min+"T00:00:00Z"))/864e5)+1; return Math.max(1,days); }
 function rangeDays(){ return trendRange==="all" ? spanDays() : Number(trendRange); }
 // Build a chart series over the last `days`, auto-bucketing so bars stay readable:
@@ -414,7 +426,7 @@ function buildSeries(daily,days){
 }
 // Busiest single day within the last `days`, and busiest UTC hour overall.
 function busiestDay(days){ const end=refDate(); let best=null;
-  for(let i=days-1;i>=0;i--){ const d=new Date(end); d.setUTCDate(d.getUTCDate()-i); const v=DATA.dailyAll[d.toISOString().slice(0,10)]||0; if(!best||v>best.v) best={d:new Date(d),v}; } return best; }
+  for(let i=days-1;i>=0;i--){ const d=new Date(end); d.setUTCDate(d.getUTCDate()-i); const v=(DATA._daily||DATA.dailyAll)[d.toISOString().slice(0,10)]||0; if(!best||v>best.v) best={d:new Date(d),v}; } return best; }
 function busiestHour(){ const h=DATA.hourAll||[]; let bi=0; for(let i=1;i<h.length;i++) if(h[i]>h[bi]) bi=i; return {i:bi,v:h[bi]||0}; }
 // A ▲/▼ percentage badge comparing a current value to a previous one.
 function deltaBadge(now,prev){ if(prev==null||prev===0) return ""; const pct=Math.round((now-prev)/prev*100); const up=pct>=0;
@@ -504,10 +516,10 @@ function pvsChart(canvas,games){
   const H=120, top=games.slice(0,8);
   canvas._draw=(hi)=>{
     const {g,w}=ctx2d(canvas,H);
-    const maxP=Math.max(1,...top.map(x=>x.plays)), maxU=Math.max(1,...top.map(x=>x.unique));
+    const maxP=Math.max(1,...top.map(playsOf)), maxU=Math.max(1,...top.map(x=>x.unique));
     const n=top.length, slot=w/n;
     top.forEach((x,i)=>{ const cx=i*slot, bw=slot/2-3;
-      const ph=(H-26)*x.plays/maxP, uh=(H-26)*x.unique/maxU;
+      const ph=(H-26)*playsOf(x)/maxP, uh=(H-26)*x.unique/maxU;
       g.globalAlpha = (hi<0||hi===i)?1:.4;
       g.fillStyle=LIME; g.fillRect(cx+3,H-ph-16,bw,Math.max(1,ph));
       g.fillStyle="#3a5a8f"; g.fillRect(cx+3+bw+2,H-uh-16,bw,Math.max(1,uh)); g.globalAlpha=1;
@@ -518,7 +530,7 @@ function pvsChart(canvas,games){
     canvas._geo={n,w,slot};
   };
   canvas._hit=mx=>{ const gg=canvas._geo; if(!gg) return -1; const i=Math.floor(mx/gg.slot); return (i>=0&&i<gg.n)?i:-1; };
-  canvas._label=i=>({title:top[i].name||"—", value:num(top[i].plays)+" plays · "+num(top[i].unique)+" players"});
+  canvas._label=i=>({title:top[i].name||"—", value:num(playsOf(top[i]))+" plays · "+num(top[i].unique)+" players"});
   canvas._draw(-1); attachHover(canvas);
 }
 
@@ -532,39 +544,106 @@ function sparkline(daily,n,w,h){
   return c;
 }
 
+/* ---------- true play metrics ----------
+   A game's `plays` is the score-derived floor (one best score per player per
+   day, and a play that never reaches game-over records nothing). `truePlays`
+   is the real count from the API's metrics endpoint — the same number remix.gg
+   shows. Everything user-facing prefers the real one and falls back to the
+   floor, so the panel still reads correctly before the metrics sync has run
+   and while its day-by-day backfill is still filling in. */
+function playsOf(g){ return g.truePlays!=null ? g.truePlays : g.plays; }
+function hasTrue(g){ return g.truePlays!=null; }
+// Prefer real per-day plays; fall back to recorded scores for the days the
+// daily backfill hasn't reached yet.
+function mergeDaily(real,fallback){
+  const out=Object.assign(Object.create(null),fallback||{});
+  for(const d in (real||{})) out[d]=real[d];
+  return out;
+}
+function fmtHours(sec){
+  if(sec==null) return "—";
+  const h=sec/3600;
+  return h>=1000?comp(Math.round(h))+"h":h>=10?Math.round(h)+"h":h>=1?h.toFixed(1)+"h":Math.round(sec/60)+"m";
+}
+// Short duration for a single session ("42s", "3m 20s").
+function fmtSecs(s){
+  if(s==null||!isFinite(s)) return "—";
+  s=Math.round(s);
+  return s<60 ? s+"s" : Math.floor(s/60)+"m"+(s%60?" "+(s%60)+"s":"");
+}
+function pct(a,b){ return b?Math.round(a/b*100)+"%":"—"; }
+// Platform ids come back lowercase; CSS capitalize would render "Ios".
+const PLAT_LABEL={ios:"iOS",web:"Web",android:"Android",telegram:"Telegram",farcaster:"Farcaster",world:"World"};
+function platLabel(p){ return PLAT_LABEL[p] || (String(p||"").charAt(0).toUpperCase()+String(p||"").slice(1)); }
+// Attach the merged series once per render so every chart reads the same data.
+function prepMetrics(){
+  DATA._daily=mergeDaily(DATA.dailyPlaysAll,DATA.dailyAll);
+  for(const g of DATA.games) g._daily=mergeDaily(g.dailyPlays,g.daily);
+}
+
 /* ---------- render ---------- */
-function lastAll(n){ return lastDays(DATA.dailyAll,n); }
+function lastAll(n){ return lastDays(DATA._daily||DATA.dailyAll,n); }
 function renderCards(){
-  const d=DATA, top=d.games[0];
-  const d24n=lastAll(1), d24p=sumWindow(d.dailyAll,1,1);
-  const d7n=lastAll(7),  d7p=sumWindow(d.dailyAll,7,7);
+  const d=DATA, dl=d._daily||d.dailyAll;
+  // "Most played" ranks on real plays, so it can differ from the score-derived order.
+  const top=[...d.games].sort((a,b)=>playsOf(b)-playsOf(a))[0];
+  const d24n=lastAll(1), d24p=sumWindow(dl,1,1);
+  const d7n=lastAll(7),  d7p=sumWindow(dl,7,7);
   const npd=d.newPlayersDaily||{};
   const new7=lastDays(npd,7);
+  const real=d.truePlays!=null;
   const C=[
     ["Live games",num(d.totalGames),"",0],
-    ["Total plays",comp(d.totalPlays),"recorded scores",1],
+    ["Total plays",comp(real?d.truePlays:d.totalPlays),
+      real?"every play · from Remix":"recorded scores",1,real?"platforms":null],
     ["Unique players",comp(d.globalUnique),(new7?`+${num(new7)} new · 7d`:"across all games"),1,"newplayers"],
+    ["Play time",real?fmtHours(d.totalSeconds):"—",
+      real?"≈ "+fmtSecs(d.totalSeconds/(d.truePlays||1))+" per play":"needs metrics sync",1],
+    ["Completed",real?pct(d.trueCompleted,d.truePlays):"—",
+      real?comp(d.trueCompleted)+" reached the end":"needs metrics sync",0],
     ["Plays · 24h",num(d24n),("vs prev day"+deltaBadge(d24n,d24p)),0,"activity"],
     ["Plays · 7d",num(d7n),("vs prev 7d"+deltaBadge(d7n,d7p)),0],
-    ["Most played",top?top.name:"—",top?comp(top.plays)+" plays":"",0],
+    ["Most played",top?top.name:"—",top?comp(playsOf(top))+" plays":"",0],
   ];
   $("cards").innerHTML=C.map((c,i)=>`<div class="card${i<3?" hero":""}${c[4]?" clickable":""}"${c[4]?` onclick="openCardModal('${c[4]}')"`:""}>`
     +`<div class="k">${c[0]}${c[4]?' <span class="more" title="click for detail">↗</span>':''}</div>`
     +`<div class="v${c[3]?" lime":""}">${esc(String(c[1]))}</div><div class="s">${c[2]}</div></div>`).join("");
 }
+// The banner explains which numbers are exact and which are a floor — that
+// split is the whole story of this API, so it shouldn't be buried in a README.
+function renderNote(){
+  const left=DATA.metricDaysLeft||0;
+  const txt = DATA.truePlays==null
+    ? `These <b>Play</b> counts are <b>recorded scores</b>, not every play — a game played without reaching game-over records nothing, so real plays are higher. Run a refresh to pull Remix's true play metrics.`
+    : `<b>Play counts are exact</b> — Remix's own metrics, including plays that never reached game-over. `
+      + `<b>Player names and leaderboards</b> come from a separate feed the API caps at 100 entries per day, `
+      + `so on a busy day the lists show that day's top 100 while the counts stay complete.`
+      // A game whose totals fetch failed this run self-heals next refresh, but
+      // until then the headline is missing its share — say so.
+      + (DATA.metricGames&&DATA.metricGames<DATA.totalGames ? ` <span style="color:var(--lime)">Totals pending for ${DATA.totalGames-DATA.metricGames} game(s) — headline counts are missing their share until the next refresh.</span>` : ``)
+      + (left ? ` <span style="color:var(--lime)">Still backfilling ${num(left)} day${left===1?"":"s"} of daily history — older parts of the charts fall back to score counts until then.</span>` : ``)
+      // Served straight from the local DB while a sync runs: the numbers are
+      // real but as of the last completed refresh, so say so rather than imply
+      // they're live.
+      + (DATA.stale ? ` <span style="color:var(--lime)">Refreshing in the background — showing the last synced data.</span>` : ``);
+  $("noteTxt").innerHTML=txt;
+}
 function renderTopGames(){
-  const f=GAME_FIELD[gameRange]||"plays";
+  // Rolling windows are summed from the merged daily series (real plays where
+  // the backfill has reached, recorded scores before that) rather than the
+  // score-only plays24h/7d/30d fields, so every range tells the same story.
+  const val=x=> gameRange==="all" ? playsOf(x) : lastDays(x._daily,WIN_DAYS[gameRange]||30);
   // "All time" ranks every game; the rolling windows show only games with
   // activity in that period (a trending view — cold games drop off).
-  let list=[...DATA.games].sort((a,b)=>(b[f]||0)-(a[f]||0));
-  if(gameRange!=="all") list=list.filter(x=>(x[f]||0)>0);
-  const g=list.slice(0,10), max=Math.max(1,...g.map(x=>x[f]||0));
+  let list=[...DATA.games].sort((a,b)=>val(b)-val(a));
+  if(gameRange!=="all") list=list.filter(x=>val(x)>0);
+  const g=list.slice(0,10), max=Math.max(1,...g.map(val));
   $("gameSeg").innerHTML=GAME_RANGES.map(([v,l])=>`<button data-g="${v}" class="${v===gameRange?"on":""}">${l}</button>`).join("");
   $("gameRangeLbl").textContent="· by plays · "+(gameRange==="all"?"all time":"last "+gameRange);
   $("topgames").innerHTML = g.length ? g.map(x=>`<li onclick='__og(${JSON.stringify(x.id)})' style="cursor:pointer"><img loading="lazy" src="${x.icon||""}" onerror="this.style.visibility='hidden'"/>`
     +`<span class="nm" title="${esc(x.name)}">${esc(x.name)}</span>`
-    +`<span class="track"><span class="fill" style="width:${((x[f]||0)/max*100).toFixed(1)}%"></span></span>`
-    +`<span class="val">${comp(x[f]||0)}</span></li>`).join("")
+    +`<span class="track"><span class="fill" style="width:${(val(x)/max*100).toFixed(1)}%"></span></span>`
+    +`<span class="val">${comp(val(x))}</span></li>`).join("")
     : `<li class="mut" style="justify-content:center;color:var(--mut)">No plays in the last ${gameRange}.</li>`;
 }
 // open a game's modal from its id (used by the Top games list rows)
@@ -578,18 +657,18 @@ function renderRows(){
   if(!games.length){ tb.innerHTML=`<tr><td colspan="7" class="mut" style="text-align:center;padding:22px">No games match “${esc(searchTerm)}”.</td></tr>`; return; }
   for(const g of games){ const tr=document.createElement("tr"); tr.onclick=()=>openModal(g);
     tr.innerHTML=`<td class="name"><img loading="lazy" src="${g.icon||""}" onerror="this.style.visibility='hidden'"/>`
-      +`<b>${esc(g.name)}</b>${g.capped?'<span class="pill">capped</span>':''}</td>`
+      +`<b>${esc(g.name)}</b>${hasTrue(g)?'':(g.capped?'<span class="pill">capped</span>':'')}</td>`
       +`<td class="r mut" title="record created ${g.createdAt?g.createdAt.slice(0,10):'?'}">${fmtDate(launchOf(g))}</td>`
-      +`<td class="r lime">${num(g.plays)}${g.capped?'+':''}</td>`
+      +`<td class="r lime"${hasTrue(g)?` title="${num(g.plays)} of these left a score record"`:''}>${num(playsOf(g))}${hasTrue(g)?'':(g.capped?'+':'')}</td>`
       +`<td class="r">${num(g.unique)}</td>`
       +`<td class="r" title="${num(g.topScore)}${g.topUser?' · '+esc(g.topUser):''}">${comp(g.topScore)}</td>`
       +`<td class="r mut">${ago(g.lastPlay)}</td><td></td>`;
-    tr.lastChild.appendChild(sparkline(g.daily,30,92,22)); tb.appendChild(tr); }
+    tr.lastChild.appendChild(sparkline(g._daily,30,92,22)); tb.appendChild(tr); }
 }
 function renderRangeSeg(){ $("rangeSeg").innerHTML=RANGES.map(([v,l])=>`<button data-r="${v}" class="${v===trendRange?"on":""}">${l}</button>`).join(""); }
 function updateTrend(){
   const days=rangeDays();
-  areaChart($("trend"),buildSeries(DATA.dailyAll,days),150);
+  areaChart($("trend"),buildSeries(DATA._daily||DATA.dailyAll,days),150);
   const lbl = trendRange==="all" ? "all time" : trendRange==="365" ? "last 12 months" : "last "+trendRange+" days";
   $("trendRange").textContent="· "+lbl+" · all games";
   const bd=busiestDay(days);
@@ -666,10 +745,15 @@ async function openPlayerSearchResult(uid){
 }
 function renderPlayerCard(p){
   const bd=p.breakdown||[];
+  // Per-player time is an ESTIMATE (recorded plays × that game's average play
+  // length) — the API only reports playtime per game, never per player. The ≈
+  // and the tooltips carry that caveat everywhere the number shows up.
+  const est=p.estSeconds!=null;
   const rows=bd.length?bd.map(b=>`<li><img loading="lazy" src="${b.icon||""}" onerror="this.style.visibility='hidden'"/>`
       +`<span class="nm" title="${esc(b.name)}">${esc(b.name)}</span>`
       +`<span class="rk" title="best-score rank in this game">${b.rank?("#"+b.rank+(b.outOf?` / ${num(b.outOf)}`:"")):"—"}</span>`
       +`<span class="pc">${num(b.plays)}×</span>`
+      +(est?`<span class="tm" title="estimated: ${num(b.plays)} recorded plays × this game's average play length">${b.estSeconds!=null?"≈"+fmtHours(b.estSeconds):"—"}</span>`:"")
       +`<span class="sc" title="best score">${num(b.best)}</span></li>`).join("")
     :(p.partial?'<li class="mut">Per-game breakdown is available in the live dashboard.</li>':'<li class="mut">no games</li>');
   const rankPart=p.rank?`global activity rank #${p.rank} · `:"";
@@ -677,16 +761,34 @@ function renderPlayerCard(p){
     +`<h2 class="display"><img style="border-radius:50%" src="${p.pfp||""}" onerror="this.style.visibility='hidden'"/>${esc(p.username||"anon")}</h2>`
     +`<div class="meta">${rankPart}last seen ${ago(p.last)} ago</div>`
     +`<div class="mstats">`+card("Total plays",num(p.plays))+card("Games played",num(p.games))
+    +(est?card("Est. play time","≈"+fmtHours(p.estSeconds)):"")
     +card("Best of best",num(Math.max(0,...bd.map(b=>b.best))))+`</div>`
     +`<div class="sect" style="margin-top:14px"><h4>Games — plays, rank &amp; best score</h4>`
     +`<ul class="pg"><li class="hd"><span style="width:24px;flex:none"></span><span class="nm">Game</span>`
-    +`<span class="rk">Rank</span><span class="pc">Plays</span><span class="sc">Best</span></li>${rows}</ul></div>`;
+    +`<span class="rk">Rank</span><span class="pc">Plays</span>${est?'<span class="tm">Time</span>':''}<span class="sc">Best</span></li>${rows}</ul></div>`
+    +(est?`<p class="meta" style="margin-top:10px">Play time is an estimate — recorded plays × each game's average play length. Remix doesn't report per-player time.</p>`:"");
   $("ov").classList.add("on");
 }
+// Where the plays came from. Only the metrics endpoint knows this — there is no
+// per-platform data anywhere in the score feed.
+function renderPlatforms(){
+  const list=DATA.platformsAll||[];
+  if(!list.length){ $("platPanel").style.display="none"; return; }
+  $("platPanel").style.display="";
+  const total=list.reduce((t,p)=>t+p.plays,0)||1, max=Math.max(1,...list.map(p=>p.plays));
+  $("platList").innerHTML=list.map(p=>`<li>`
+    +`<span class="nm">${esc(platLabel(p.platform))}</span>`
+    +`<span class="track"><span class="fill" style="width:${(p.plays/max*100).toFixed(1)}%"></span></span>`
+    +`<span class="val"><b>${comp(p.plays)}</b> · ${(p.plays/total*100).toFixed(1)}%</span></li>`).join("");
+}
 function renderAll(){
+  prepMetrics();
   $("asof").textContent="as of "+new Date(DATA.generatedAt).toLocaleString()+(DATA.full?" · full counts":" · fast");
-  renderCards(); renderTopGames(); renderPlayers(); renderRows(); renderCharts();
-  $("foot").textContent=`${DATA.totalGames} games · ${num(DATA.totalPlays)}${DATA.anyCapped?"+":""} recorded plays · ${num(DATA.globalUnique)} unique players`;
+  renderNote(); renderCards(); renderTopGames(); renderPlayers(); renderRows();
+  renderCharts(); renderPlatforms();
+  $("foot").textContent = DATA.truePlays!=null
+    ? `${DATA.totalGames} games · ${num(DATA.truePlays)} plays · ${num(DATA.globalUnique)} unique players · ${comp(Math.round(DATA.totalSeconds/3600))} hours played`
+    : `${DATA.totalGames} games · ${num(DATA.totalPlays)}${DATA.anyCapped?"+":""} recorded plays · ${num(DATA.globalUnique)} unique players`;
 }
 
 /* ---------- modal ---------- */
@@ -709,9 +811,24 @@ function openModal(g){
     +`<h2 class="display"><img src="${g.icon||""}" onerror="this.style.visibility='hidden'"/>${esc(g.name)}</h2>`
     +`<div class="meta">first play ${g.firstPlay?g.firstPlay.slice(0,10):"—"}`
     +(g.createdAt?` · record created ${g.createdAt.slice(0,10)}`:``)+` · last ${ago(g.lastPlay)} ago`
-    +(g.capped?' · <span style="color:var(--lime)">count capped, true total higher</span>':'')+`</div>`
-    +`<div class="mstats">`+card("Plays",num(g.plays)+(g.capped?"+":""))+card("Unique players",num(g.unique))
-    +card("Top score",num(g.topScore))+card("Plays 7d",num(lastDays(g.daily,7)))+`</div>`
+    +(hasTrue(g)?'':(g.capped?' · <span style="color:var(--lime)">count capped, true total higher</span>':''))+`</div>`
+    +`<div class="mstats">`
+      +card("Plays",num(playsOf(g))+(hasTrue(g)?"":(g.capped?"+":"")))
+      +card("Unique players",num(g.unique))
+      +card("Top score",num(g.topScore))
+      +card("Plays 7d",num(lastDays(g._daily,7)))
+      +(hasTrue(g)?card("Play time",fmtHours(g.seconds)):"")
+      +(hasTrue(g)?card("Completed",pct(g.trueCompleted,g.truePlays)):"")
+    +`</div>`
+    +(hasTrue(g)&&g.platforms&&g.platforms.length
+      ? `<div class="sect" style="margin-top:14px"><h4>Plays by platform</h4><ul class="tg plat">`
+        + (()=>{ const mx=Math.max(1,...g.platforms.map(p=>p.plays)), tt=g.platforms.reduce((t,p)=>t+p.plays,0)||1;
+            return [...g.platforms].sort((a,b)=>b.plays-a.plays).map(p=>`<li>`
+              +`<span class="nm">${esc(platLabel(p.platform))}</span>`
+              +`<span class="track"><span class="fill" style="width:${(p.plays/mx*100).toFixed(1)}%"></span></span>`
+              +`<span class="val"><b>${comp(p.plays)}</b> · ${(p.plays/tt*100).toFixed(1)}%</span></li>`).join(""); })()
+        + `</ul></div>`
+      : "")
     +`<div class="cols"><div class="sect"><h4>Plays — last 30 days</h4><canvas id="mDaily" height="100"></canvas></div>`
     +`<div class="sect"><h4>Score distribution</h4><canvas id="mHist" height="100"></canvas></div></div>`
     +`<div class="sect" style="margin-top:14px"><h4>Activity by hour (UTC)</h4><canvas id="mHour" height="100"></canvas></div>`
@@ -719,7 +836,7 @@ function openModal(g){
     +`<div class="sect"><h4>Most active <span style="font-weight:400;color:var(--mut);font-size:11px">· by plays</span></h4><ul class="lb">${mp}</ul></div></div>`
     +`<div class="sect" style="margin-top:14px"><h4>Recent plays</h4><ul class="feed">${feed}</ul></div>`;
   $("ov").classList.add("on");
-  requestAnimationFrame(()=>{ areaChart($("mDaily"),buildSeries(g.daily,30),100);
+  requestAnimationFrame(()=>{ areaChart($("mDaily"),buildSeries(g._daily,30),100);
     if(g.scoreHist) histChart($("mHist"),g.scoreHist); if(g.hourHist) barsHour($("mHour"),g.hourHist); });
 }
 function closeModal(){ $("ov").classList.remove("on"); }
@@ -728,6 +845,30 @@ function closeModal(){ $("ov").classList.remove("on"); }
 function openCardModal(kind){
   if(kind==="newplayers") openNewPlayers();
   else if(kind==="activity") openActivity();
+  else if(kind==="platforms") openPlatforms();
+}
+// Breakdown behind the headline play count: where plays came from, and how far
+// players got. All of it from the metrics endpoint — none exists in the scores.
+function openPlatforms(){
+  const list=DATA.platformsAll||[], total=DATA.truePlays||1;
+  const mx=Math.max(1,...list.map(p=>p.plays));
+  const bars=list.map(p=>`<li><span class="nm">${esc(platLabel(p.platform))}</span>`
+    +`<span class="track"><span class="fill" style="width:${(p.plays/mx*100).toFixed(1)}%"></span></span>`
+    +`<span class="val"><b>${comp(p.plays)}</b> · ${(p.plays/total*100).toFixed(1)}%</span></li>`).join("");
+  $("modal").innerHTML=`<span class="x" onclick="closeModal()">×</span>`
+    +`<h2 class="display">Plays · the full picture</h2>`
+    +`<div class="meta">every play Remix recorded, including those that never reached game-over</div>`
+    +`<div class="mstats" style="margin-top:14px">`
+      +card("Total plays",comp(DATA.truePlays))
+      +card("Completed",pct(DATA.trueCompleted,DATA.truePlays))
+      +card("Play time",fmtHours(DATA.totalSeconds))
+      +card("Avg per play",fmtSecs(DATA.totalSeconds/(DATA.truePlays||1)))
+      +card("Score records",comp(DATA.totalPlays))
+    +`</div>`
+    +`<div class="sect" style="margin-top:16px"><h4>By platform</h4><ul class="tg plat">${bars}</ul></div>`
+    +`<p class="meta" style="margin-top:14px">“Score records” is how many of these plays left a leaderboard entry — `
+    +`that smaller number is all the player names, rankings and per-player stats on this page can be built from.</p>`;
+  $("ov").classList.add("on");
 }
 // Busiest single day for an arbitrary day->count map within the last `days`.
 function peakOf(daily,days){ const end=refDate(); let best=null;
@@ -800,9 +941,14 @@ $("search").addEventListener("input",e=>{ searchTerm=e.target.value.trim().toLow
 function exportCSV(){
   if(!DATA) return;
   const q=v=>{ const s=String(v??""); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; };
-  const cols=["Game","First play","Plays","Unique players","Top score","Top scorer","Last play","Record created"];
-  const rows=[...DATA.games].sort((a,b)=>b.plays-a.plays).map(g=>
-    [g.name,launchOf(g)||"",g.plays,g.unique,g.topScore,g.topUser||"",g.lastPlay||"",g.createdAt||""]);
+  // Both numbers go in: the real play count and the score records behind it, so
+  // a spreadsheet can tell the exact figure from the leaderboard-derived floor.
+  const cols=["Game","First play","Plays","Score records","Completed plays","Play time (hours)",
+              "Unique players","Top score","Top scorer","Last play","Record created"];
+  const rows=[...DATA.games].sort((a,b)=>playsOf(b)-playsOf(a)).map(g=>
+    [g.name,launchOf(g)||"",playsOf(g),g.plays,g.trueCompleted??"",
+     g.seconds!=null?(g.seconds/3600).toFixed(1):"",
+     g.unique,g.topScore,g.topUser||"",g.lastPlay||"",g.createdAt||""]);
   const csv=[cols,...rows].map(r=>r.map(q).join(",")).join("\r\n");
   const blob=new Blob(["﻿"+csv],{type:"text/csv;charset=utf-8"}), url=URL.createObjectURL(blob);
   const a=document.createElement("a"); a.href=url; a.download="remix-analytics-"+(DATA.generatedAt||"").slice(0,10)+".csv";
@@ -817,7 +963,8 @@ async function loadData(){
   const d=await r.json();
   if(!d||!d.games){ show("loading"); pollUntilData(); return; }
   DATA=d; show("app"); renderAll();
-  $("refresh").classList.add("live"); $("refresh").textContent="● live";
+  if(d.stale){ $("refresh").classList.remove("live"); $("refresh").textContent="⟳ syncing…"; }
+  else { $("refresh").classList.add("live"); $("refresh").textContent="● live"; }
 }
 function pollUntilData(){ clearTimeout(pollTimer);
   pollTimer=setTimeout(async()=>{ const s=await fetch("/api/status").then(r=>r.json()).catch(()=>null);
@@ -847,7 +994,12 @@ async function init(){
   const st=await fetch("/api/status").then(r=>r.json()).catch(()=>null);
   if(!st){ show("onboard"); $("obErr").textContent="Local server not reachable — run: node server.mjs"; return; }
   if(!st.hasKey){ show("onboard"); return; }
-  if(st.hasData) loadData(); else { show("loading"); pollUntilData(); }
+  // Stored rows are enough to render — no reason to watch a spinner while the
+  // sync runs. The server serves them straight from the DB and flags them stale;
+  // we keep polling so the view swaps to the fresh cache when it lands.
+  if(st.hasData){ loadData(); }
+  else if(st.hasStored){ loadData(); pollUntilData(); }
+  else { show("loading"); pollUntilData(); }
 }
 init();
 </script>
