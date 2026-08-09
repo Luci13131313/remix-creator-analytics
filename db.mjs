@@ -326,6 +326,19 @@ export function storedMetricDays(gameId) {
   );
 }
 
+// Whether a game's daily-metric history is effectively complete: the stored
+// days already sum to (nearly) the all-time total. A pre-pipeline game hits
+// this the moment its catch-up bucket day lands — walking further back would
+// only fetch zeros for days the API never tracked.
+export function metricsFillState(gameId) {
+  const gno = gameNo(gameId);
+  if (gno == null) return { sum: 0, total: 0 };
+  const d = openDb();
+  const sum = d.prepare("SELECT COALESCE(SUM(plays),0) s FROM game_metrics_daily WHERE game_no = ?").get(gno).s;
+  const total = d.prepare("SELECT plays FROM game_metrics WHERE game_no = ?").get(gno)?.plays ?? 0;
+  return { sum, total };
+}
+
 // How much of the daily-metric history is filled in, for progress reporting.
 export function metricsCoverage() {
   const d = openDb();
@@ -532,6 +545,34 @@ export function aggregate({ generatedAt }) {
   const metricRow = d.prepare("SELECT * FROM game_metrics WHERE game_no = ?");
   const metricDays = d.prepare("SELECT day, plays, seconds, completed FROM game_metrics_daily WHERE game_no = ?");
 
+  // CATCH-UP BUCKETS / PIPELINE EPOCH. Remix's daily metrics only exist from
+  // the day their pipeline launched (2026-06-01 at the time of writing). For
+  // any older game the API reports a flat 0 for every earlier day and lumps
+  // ALL pre-pipeline plays into one giant bucket on the first tracked day —
+  // neither is real daily traffic. Detection: a game whose first score
+  // predates its first nonzero metric day got a bucket (metrics obviously
+  // missed those plays' days). The LATEST bucket day across games is the
+  // pipeline epoch, and days before it are dropped for EVERY game — a
+  // pre-epoch zero is "not tracked yet", never a real quiet day, even for a
+  // game that happened to have no plays back then. Post-epoch zeros are real.
+  // Dropped days simply fall back to score-derived counts in the dashboard.
+  const firstNZByGame = new Map(
+    d.prepare("SELECT game_no g, MIN(day) day FROM game_metrics_daily WHERE plays > 0 GROUP BY game_no")
+      .all().map((r) => [r.g, r.day]));
+  const firstScoreByGame = new Map(
+    d.prepare("SELECT game_no g, MIN(ts) t FROM scores GROUP BY game_no")
+      .all().map((r) => [r.g, new Date(Number(r.t)).toISOString().slice(0, 10)]));
+  let epoch = null; // first RELIABLE metric day = the day after the latest bucket
+  for (const [gno, nz] of firstNZByGame) {
+    const fs = firstScoreByGame.get(gno);
+    if (fs && fs < nz && (!epoch || nz >= epoch)) {
+      // The bucket day itself is corrupted for everyone (that's where the
+      // lumps sit, and other games report suspect zeros for it too), so the
+      // first day we trust is the one after it.
+      epoch = new Date(Date.parse(nz) + 86400000).toISOString().slice(0, 10);
+    }
+  }
+
   const detail = games.map((g) => {
     const gno = g.game_no;
     const base = d
@@ -605,11 +646,15 @@ export function aggregate({ generatedAt }) {
     const mr = metricRow.get(gno);
     let platforms = null;
     if (mr && mr.platforms) { try { platforms = JSON.parse(mr.platforms); } catch { platforms = null; } }
-    // Real plays per day, for the charts. Days not yet filled are simply absent —
-    // the dashboard falls back to the score-derived series for those.
+    // Real plays per day, for the charts. Days not yet filled are simply
+    // absent, and days before the pipeline epoch — bucket lumps and
+    // never-tracked zeros alike — are dropped (see the epoch detection
+    // above). The dashboard falls back to score-derived counts for all of
+    // those.
     const dailyPlays = Object.create(null);
     const dailySeconds = Object.create(null);
     for (const r of metricDays.all(gno)) {
+      if (epoch && r.day < epoch) continue; // pre-pipeline: never real
       dailyPlays[r.day] = r.plays;
       dailySeconds[r.day] = r.seconds;
     }
@@ -802,6 +847,7 @@ export function aggregate({ generatedAt }) {
     trueCompleted: withMetrics ? trueCompletedTotal : null,
     totalSeconds: withMetrics ? secondsTotal : null,
     metricGames: withMetrics,
+    metricsEpoch: epoch,
     platformsAll,
     dailyPlaysAll,
     dailySecondsAll,

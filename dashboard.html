@@ -138,9 +138,12 @@
   .tg img{width:20px;height:20px;border-radius:5px;flex:none;background:#222}
   .tg .nm{width:108px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
   .tg .track{flex:1;height:9px;background:#04060d;border-radius:6px;overflow:hidden}
-  .tg .fill{height:100%;background:linear-gradient(90deg,#7aad00,var(--lime));border-radius:6px}
+  /* display:block — .fill is a span, and width/height don't apply to inline
+     elements, so without this the bars render as empty tracks */
+  .tg .fill{display:block;height:100%;background:linear-gradient(90deg,#7aad00,var(--lime));border-radius:6px}
   .tg .val{width:48px;text-align:right;color:var(--mut);font-variant-numeric:tabular-nums;flex:none}
   /* platform breakdown reuses the top-games bars, with room for a share % */
+  #platPanel{margin-bottom:16px} /* standalone panel — match .grid2's rhythm */
   .tg.plat .nm{width:86px}
   .tg.plat .val{width:96px}
   .tg.plat .val b{color:var(--txt);font-weight:600}
@@ -152,7 +155,7 @@
   .pl img{width:24px;height:24px;border-radius:50%;object-fit:cover;background:#222;flex:none}
   .pl .nm{width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
   .pl .track{flex:1;min-width:24px;height:9px;background:#04060d;border-radius:6px;overflow:hidden}
-  .pl .fill{height:100%;background:linear-gradient(90deg,#7aad00,var(--lime));border-radius:6px}
+  .pl .fill{display:block;height:100%;background:linear-gradient(90deg,#7aad00,var(--lime));border-radius:6px}
   .pl .val{width:50px;text-align:right;font-variant-numeric:tabular-nums;flex:none}
   .pl .gm{width:54px;text-align:right;color:var(--mut);font-size:11px;flex:none}
   .pl li{cursor:pointer;border-radius:7px;padding:2px 4px;margin:-2px -4px;transition:background .12s}
@@ -621,6 +624,9 @@ function renderNote(){
       // A game whose totals fetch failed this run self-heals next refresh, but
       // until then the headline is missing its share — say so.
       + (DATA.metricGames&&DATA.metricGames<DATA.totalGames ? ` <span style="color:var(--lime)">Totals pending for ${DATA.totalGames-DATA.metricGames} game(s) — headline counts are missing their share until the next refresh.</span>` : ``)
+      // Remix's daily metrics only exist from their pipeline launch; the charts
+      // fall back to score-derived counts for anything before that day.
+      + (DATA.metricsEpoch ? ` Remix's daily metrics begin ${fmtDate(DATA.metricsEpoch)} — chart days before that show score records.` : ``)
       + (left ? ` <span style="color:var(--lime)">Still backfilling ${num(left)} day${left===1?"":"s"} of daily history — older parts of the charts fall back to score counts until then.</span>` : ``)
       // Served straight from the local DB while a sync runs: the numbers are
       // real but as of the last completed refresh, so say so rather than imply

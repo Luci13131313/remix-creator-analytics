@@ -12,6 +12,7 @@ import {
   upsertGame, getSyncState, setSyncState, insertScores, aggregate,
   setStoreAvatars, checkpoint, resetSyncState, getMeta, setMeta,
   upsertGameMetrics, upsertDailyMetrics, storedMetricDays, metricsCoverage,
+  metricsFillState,
 } from "./db.mjs";
 
 // Bump when the sync algorithm changes in a way that requires re-pulling data
@@ -273,15 +274,24 @@ async function syncMetricDays(game, key, { perRun }) {
   // must NOT come out of the per-run budget: with a small budget they would eat
   // it entirely and the backfill would never advance past them.
   const refreshing = [];
+  for (const day of [dayStr(today), dayStr(today - DAY_MS)]) {
+    if (have.has(day)) refreshing.push(day);
+  }
+  // Early-out: once the stored days sum to (nearly) the all-time total, the
+  // history is complete. For a game older than the API's metrics pipeline
+  // (launched 2026-06-01) that happens the moment its catch-up bucket day
+  // lands — every day before it reads 0, so walking on to the game's creation
+  // day would burn hundreds of requests fetching nothing.
+  const { sum, total } = metricsFillState(gid);
+  const complete = total > 0 && sum >= total * 0.99;
   const fresh = [];
-  for (let t = today; t >= start; t -= DAY_MS) {
-    const day = dayStr(t);
-    if (have.has(day)) {
-      if (t >= today - DAY_MS) refreshing.push(day);
-      continue;
+  if (!complete) {
+    for (let t = today; t >= start; t -= DAY_MS) {
+      const day = dayStr(t);
+      if (have.has(day)) continue;
+      fresh.push(day);
+      if (fresh.length >= perRun) break;
     }
-    fresh.push(day);
-    if (fresh.length >= perRun) break;
   }
   const wanted = [...refreshing, ...fresh];
 
@@ -291,10 +301,14 @@ async function syncMetricDays(game, key, { perRun }) {
   }
 
   // How many days of this game's history are still unfilled, for progress.
-  const after = new Set(have);
-  for (const day of wanted) after.add(day);
+  // A complete game reports 0 even though its pre-pipeline days were never
+  // (and will never be) fetched — they don't exist to fetch.
   let remaining = 0;
-  for (let t = today; t >= start; t -= DAY_MS) if (!after.has(dayStr(t))) remaining++;
+  if (!complete) {
+    const after = new Set(have);
+    for (const day of wanted) after.add(day);
+    for (let t = today; t >= start; t -= DAY_MS) if (!after.has(dayStr(t))) remaining++;
+  }
 
   return { filled: fresh.length, refreshed: refreshing.length, remaining };
 }

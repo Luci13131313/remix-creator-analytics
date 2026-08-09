@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.0.1 — 2026-08-09
+
+- **fix: single-day mega-spike in the daily charts.** Remix's daily metrics
+  only exist since their pipeline launched (2026-06-01): for older games the
+  API lumps every earlier play into one giant catch-up bucket on the first
+  tracked day and reports fake zeros for the days before it. Daily charts now
+  drop everything up to the first reliable day and fall back to score-derived
+  history there — the pre-June curve is back, the busiest-day callout is real
+  again, and genuinely viral days (which score data corroborates) are kept.
+- **fix: bars rendered as empty tracks.** The lime fills in Top games, Most
+  active players and the platform lists are `<span>`s — width/height never
+  apply to inline elements, so the bars have been invisible all along. Now
+  `display:block`. (Pre-existing bug, spotted thanks to a screenshot.)
+- **fix: metric backfill stops at the pipeline epoch** once a game's stored
+  days account for its all-time total, instead of walking back to the game's
+  creation day fetching zeros — saves thousands of requests on a first sync.
+- **ui:** proper spacing between the platform panel and the players panel; the
+  banner now states the date Remix's daily metrics begin.
+
 ## 2.0.0 — 2026-08-09
 
 ### Why you must update
