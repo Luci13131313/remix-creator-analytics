@@ -12,7 +12,7 @@ import {
   upsertGame, getSyncState, setSyncState, insertScores, aggregate,
   setStoreAvatars, checkpoint, resetSyncState, getMeta, setMeta,
   upsertGameMetrics, upsertDailyMetrics, storedMetricDays, metricsCoverage,
-  metricsFillState,
+  metricsFillState, markMissingGames,
 } from "./db.mjs";
 
 // Bump when the sync algorithm changes in a way that requires re-pulling data
@@ -370,6 +370,9 @@ export async function sync(opts = {}) {
       createdAt: g.createdAt || null, liveVersionId: g.liveVersionId || null,
     });
   }
+  // A game deleted on Remix just disappears from the response — flip anything
+  // we hold that isn't in it to draft so it leaves the dashboard too.
+  markMissingGames(games.map((g) => g.id));
   const live = games.filter((g) => g.liveVersionId);
 
   // Phase 1 — all-time metrics for every game. One request each, so it finishes

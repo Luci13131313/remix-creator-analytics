@@ -263,6 +263,19 @@ export function upsertGame(g) {
   `).run(g.id, g.name ?? null, g.icon ?? null, g.createdAt ?? null, g.liveVersionId ?? null);
 }
 
+// Games deleted on Remix simply vanish from /games — nothing marks them
+// deleted. Without this, a deleted game's last known record (often still
+// "live") haunts the dashboard forever. Clearing live_version_id drops it from
+// every count and list exactly like a draft; the game row, its scores and its
+// metrics stay in the DB as history.
+export function markMissingGames(presentIds) {
+  // An empty list is an API hiccup, not a mass deletion — never act on it.
+  if (!presentIds || !presentIds.length) return;
+  const d = openDb();
+  const ph = presentIds.map(() => "?").join(",");
+  d.prepare(`UPDATE games SET live_version_id = NULL WHERE id NOT IN (${ph})`).run(...presentIds);
+}
+
 export function getSyncState(gameId) {
   const row = openDb()
     .prepare("SELECT last_synced_at, fully_synced FROM games WHERE id = ?")
@@ -750,14 +763,18 @@ export function aggregate({ generatedAt }) {
   // Per-game average play length, for the estimated player-time figures (the
   // API has no per-player time — see avgSecsMap).
   const avgSecs = avgSecsMap();
+  // gameRank only covers live games; a player's history can include deleted or
+  // draft ones, whose names still live in the games table.
+  const anyGameInfo = d.prepare("SELECT name, icon FROM games WHERE game_no = ?");
   const buildBreakdown = (userNo) =>
     perGameStmt.all(userNo).map((b) => {
       const gr = gameRank[b.game_no];
       const standing = gr && gr.ranks.get(userNo);
       const a = avgSecs.get(b.game_no);
+      const gi = gr || anyGameInfo.get(b.game_no) || {};
       return {
-        name: gr ? gr.name : String(b.game_no),
-        icon: gr ? gr.icon : null,
+        name: gi.name || String(b.game_no),
+        icon: gi.icon || null,
         plays: b.plays,
         best: b.best,
         rank: standing ? standing.rank : null,

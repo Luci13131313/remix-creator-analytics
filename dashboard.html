@@ -657,6 +657,10 @@ function __og(id){ const g=DATA.games.find(x=>x.id===id); if(g) openModal(g); }
 function renderRows(){
   const games=[...DATA.games].filter(g=>!searchTerm||(g.name||"").toLowerCase().includes(searchTerm)).sort((a,b)=>{ let x=a[sortKey],y=b[sortKey];
     if(sortKey==="name") return sortDir*String(x).localeCompare(String(y));
+    // The Plays column displays true plays (with score records as fallback), so
+    // it must sort by the same number — sorting the raw score count put rows
+    // visibly out of order wherever the two figures diverge.
+    if(sortKey==="plays"){ x=playsOf(a); y=playsOf(b); }
     if(sortKey==="lastPlay"||sortKey==="firstPlay"){ x=x?Date.parse(x):0; y=y?Date.parse(y):0; }
     return sortDir*(x>y?1:x<y?-1:0); });
   const tb=$("rows"); tb.innerHTML="";

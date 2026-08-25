@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.2 — 2026-08-25
+
+- **fix: sorting the games table by Plays was visibly wrong.** The column
+  displays true plays but sorted by the hidden score-record count, so rows
+  landed out of order wherever the two figures diverge. It now sorts what it
+  shows.
+- **fix: a game deleted on Remix stayed on the dashboard forever.** Deleted
+  games just vanish from `/games`; their last known "live" record in the local
+  DB now gets flipped to draft on the next refresh (scores and metrics are
+  kept locally as history). An empty API response is treated as a hiccup, not
+  a mass deletion.
+- **fix:** player cards showed a bare internal number instead of the game name
+  for games that are no longer live.
+
 ## 2.0.1 — 2026-08-09
 
 - **fix: single-day mega-spike in the daily charts.** Remix's daily metrics
