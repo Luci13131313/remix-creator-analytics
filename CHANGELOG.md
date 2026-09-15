@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.3 — 2026-09-15
+
+- **honesty: per-player counts are now labelled "recorded scores", not
+  "plays".** Since the API change the leaderboard keeps only each player's
+  daily best, so a player's count reads closer to *days active* than raw
+  plays — on a brand-new game the "most active" numbers max out around the
+  game's age in days no matter how much it's been played (e.g. 103 true plays
+  by 32 players, yet nobody above 3). The API has no per-player play counts
+  to fix this with; the labels, tooltips and banner now say exactly what the
+  numbers are instead of implying plays.
+
 ## 2.0.2 — 2026-08-25
 
 - **fix: sorting the games table by Plays was visibly wrong.** The column

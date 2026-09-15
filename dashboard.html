@@ -339,7 +339,7 @@
     </div>
 
     <div class="panel" id="playersPanel">
-      <div class="phead"><h3>Most active players <span>· by recorded plays · all games</span></h3>
+      <div class="phead"><h3>Most active players <span>· by recorded scores · all games</span></h3>
         <button class="chip" id="morePlayers" style="display:none"></button></div>
       <div class="psearch">
         <input id="playerSearch" class="search" type="search" placeholder="🔎 Search players by name…" autocomplete="off" />
@@ -620,7 +620,10 @@ function renderNote(){
     ? `These <b>Play</b> counts are <b>recorded scores</b>, not every play — a game played without reaching game-over records nothing, so real plays are higher. Run a refresh to pull Remix's true play metrics.`
     : `<b>Play counts are exact</b> — Remix's own metrics, including plays that never reached game-over. `
       + `<b>Player names and leaderboards</b> come from a separate feed the API caps at 100 entries per day, `
-      + `so on a busy day the lists show that day's top 100 while the counts stay complete.`
+      + `so on a busy day the lists show that day's top 100 while the counts stay complete. `
+      + `That feed also keeps only each player's <b>daily best score</b>, so per-player counts are `
+      + `<b>recorded scores</b> — closer to “days active” than raw plays. A brand-new game's most-active `
+      + `numbers max out around its age in days, however much it's been played.`
       // A game whose totals fetch failed this run self-heals next refresh, but
       // until then the headline is missing its share — say so.
       + (DATA.metricGames&&DATA.metricGames<DATA.totalGames ? ` <span style="color:var(--lime)">Totals pending for ${DATA.totalGames-DATA.metricGames} game(s) — headline counts are missing their share until the next refresh.</span>` : ``)
@@ -726,7 +729,7 @@ function renderPlayerDrop(list,term){
   if(!list.length){ drop.innerHTML=`<div class="msg">No players match “${esc(term)}”.</div>`; drop.classList.add("on"); return; }
   drop.innerHTML="<ul>"+list.map(p=>`<li data-uid="${escA(p.uid)}"><img loading="lazy" src="${p.pfp||""}" onerror="this.style.visibility='hidden'"/>`
     +`<span class="nm">${esc(p.username||"anon")}</span>`
-    +`<span class="val">${num(p.plays)} plays · ${p.games} ${p.games===1?"game":"games"}</span></li>`).join("")+"</ul>";
+    +`<span class="val">${num(p.plays)} scores · ${p.games} ${p.games===1?"game":"games"}</span></li>`).join("")+"</ul>";
   drop.classList.add("on");
 }
 async function doPlayerSearch(term){
@@ -763,19 +766,19 @@ function renderPlayerCard(p){
       +`<span class="nm" title="${esc(b.name)}">${esc(b.name)}</span>`
       +`<span class="rk" title="best-score rank in this game">${b.rank?("#"+b.rank+(b.outOf?` / ${num(b.outOf)}`:"")):"—"}</span>`
       +`<span class="pc">${num(b.plays)}×</span>`
-      +(est?`<span class="tm" title="estimated: ${num(b.plays)} recorded plays × this game's average play length">${b.estSeconds!=null?"≈"+fmtHours(b.estSeconds):"—"}</span>`:"")
+      +(est?`<span class="tm" title="estimated: ${num(b.plays)} recorded scores × this game's average play length">${b.estSeconds!=null?"≈"+fmtHours(b.estSeconds):"—"}</span>`:"")
       +`<span class="sc" title="best score">${num(b.best)}</span></li>`).join("")
     :(p.partial?'<li class="mut">Per-game breakdown is available in the live dashboard.</li>':'<li class="mut">no games</li>');
   const rankPart=p.rank?`global activity rank #${p.rank} · `:"";
   $("modal").innerHTML=`<span class="x" onclick="closeModal()">×</span>`
     +`<h2 class="display"><img style="border-radius:50%" src="${p.pfp||""}" onerror="this.style.visibility='hidden'"/>${esc(p.username||"anon")}</h2>`
     +`<div class="meta">${rankPart}last seen ${ago(p.last)} ago</div>`
-    +`<div class="mstats">`+card("Total plays",num(p.plays))+card("Games played",num(p.games))
+    +`<div class="mstats">`+card("Recorded scores",num(p.plays))+card("Games played",num(p.games))
     +(est?card("Est. play time","≈"+fmtHours(p.estSeconds)):"")
     +card("Best of best",num(Math.max(0,...bd.map(b=>b.best))))+`</div>`
     +`<div class="sect" style="margin-top:14px"><h4>Games — plays, rank &amp; best score</h4>`
     +`<ul class="pg"><li class="hd"><span style="width:24px;flex:none"></span><span class="nm">Game</span>`
-    +`<span class="rk">Rank</span><span class="pc">Plays</span>${est?'<span class="tm">Time</span>':''}<span class="sc">Best</span></li>${rows}</ul></div>`
+    +`<span class="rk">Rank</span><span class="pc">Scores</span>${est?'<span class="tm">Time</span>':''}<span class="sc">Best</span></li>${rows}</ul></div>`
     +(est?`<p class="meta" style="margin-top:10px">Play time is an estimate — recorded plays × each game's average play length. Remix doesn't report per-player time.</p>`:"");
   $("ov").classList.add("on");
 }
@@ -815,7 +818,7 @@ function openModal(g){
     :'<li class="mut">no recent plays</li>';
   const mp=g.topPlayers?.length?g.topPlayers.slice(0,20).map(r=>`<li${uidAttr(r)}><span class="rank">${r.rank}</span>`
       +`<img loading="lazy" src="${r.pfp||""}" onerror="this.style.visibility='hidden'"/>`
-      +`<span class="nm">${esc(r.username||"anon")}</span><span class="sc">${num(r.plays)} plays</span></li>`).join("")
+      +`<span class="nm">${esc(r.username||"anon")}</span><span class="sc" title="recorded scores — since the API change, at most one per day">${num(r.plays)}× scored</span></li>`).join("")
     :'<li class="mut">no data</li>';
   $("modal").innerHTML=`<span class="x" onclick="closeModal()">×</span>`
     +`<h2 class="display"><img src="${g.icon||""}" onerror="this.style.visibility='hidden'"/>${esc(g.name)}</h2>`
@@ -843,7 +846,7 @@ function openModal(g){
     +`<div class="sect"><h4>Score distribution</h4><canvas id="mHist" height="100"></canvas></div></div>`
     +`<div class="sect" style="margin-top:14px"><h4>Activity by hour (UTC)</h4><canvas id="mHour" height="100"></canvas></div>`
     +`<div class="cols"><div class="sect"><h4>Top players <span style="font-weight:400;color:var(--mut);font-size:11px">· by score</span></h4><ul class="lb">${lb}</ul></div>`
-    +`<div class="sect"><h4>Most active <span style="font-weight:400;color:var(--mut);font-size:11px">· by plays</span></h4><ul class="lb">${mp}</ul></div></div>`
+    +`<div class="sect"><h4>Most active <span style="font-weight:400;color:var(--mut);font-size:11px">· by recorded scores</span></h4><ul class="lb">${mp}</ul></div></div>`
     +`<div class="sect" style="margin-top:14px"><h4>Recent plays</h4><ul class="feed">${feed}</ul></div>`;
   $("ov").classList.add("on");
   requestAnimationFrame(()=>{ areaChart($("mDaily"),buildSeries(g._daily,30),100);
