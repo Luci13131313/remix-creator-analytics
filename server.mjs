@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { fetchAll, validateKey, readKey, saveKeyToEnv } from "./lib.mjs";
-import { searchPlayers, playerCard, aggregate, totalScoreRows } from "./db.mjs";
+import { searchPlayers, playerCard, aggregate, totalScoreRows, getMeta, setMeta } from "./db.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const arg = (flag, def) => {
@@ -24,6 +24,10 @@ let apiKey = null;
 let cache = null;
 let refreshing = false;
 let lastError = null;
+let lastErrorAt = null;
+// A rejected key (401/403) is the one failure that never heals on its own, so
+// the dashboard treats it differently from a transient network/rate-limit hiccup.
+const isAuthError = (msg) => /HTTP 40[13](?!\d)/.test(msg || "");
 
 // Seed from env/.remix-key/.mcp.json if present (so power users skip onboarding).
 try {
@@ -40,6 +44,10 @@ async function refresh() {
   try {
     cache = await fetchAll({ full: FULL, avatars: AVATARS, key: apiKey });
     lastError = null;
+    lastErrorAt = null;
+    // Persisted so the "last successful sync" survives a server restart, which
+    // is exactly when a dead key would otherwise leave the panel with no date.
+    try { setMeta("last_sync_ok", cache.generatedAt); } catch {}
     const bad = cache.syncFailed || [];
     console.log(`[refresh] ${cache.totalGames} games · ${cache.totalPlays} scores · ${cache.globalUnique} players (${((Date.now() - t) / 1000).toFixed(1)}s)`);
     // Partial failures are a warning, not an error: we still have data to serve,
@@ -50,6 +58,7 @@ async function refresh() {
         + (cache.metricDaysLeft ? ` · ${cache.metricDaysLeft} day(s) of history still to fill` : " · daily history complete"));
   } catch (e) {
     lastError = String(e.message || e);
+    lastErrorAt = new Date().toISOString();
     console.error("[refresh] failed:", lastError);
   } finally {
     refreshing = false;
@@ -89,6 +98,9 @@ createServer(async (req, res) => {
       refreshing,
       generatedAt: cache?.generatedAt || null,
       error: lastError,
+      errorAt: lastErrorAt,
+      authFailed: isAuthError(lastError),
+      lastSyncOk: (() => { try { return getMeta("last_sync_ok"); } catch { return null; } })(),
     });
   }
 
@@ -137,6 +149,16 @@ createServer(async (req, res) => {
     const uid = new URL(req.url, "http://x").searchParams.get("uid") || "";
     try { const p = playerCard(uid); return p ? send(res, 200, p) : send(res, 404, { error: "not found" }); }
     catch (e) { return send(res, 500, { error: String(e.message || e) }); }
+  }
+
+  // Optional local jam results (jam-data.json is untracked; 404 when absent
+  // and the dashboard hides the feature entirely).
+  if (url === "/api/jam") {
+    try {
+      return send(res, 200, JSON.parse(readFileSync(join(HERE, "jam-data.json"), "utf8")));
+    } catch {
+      return send(res, 404, { error: "no jam data" });
+    }
   }
 
   if (url === "/api/refresh" && req.method === "POST") {

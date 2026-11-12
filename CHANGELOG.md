@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.1.0 — 2026-11-12
+
+- **14-day window.** Remix pays creator rewards on the last 14 days of
+  performance, so Top games gets a 14D range, the overview gets a
+  "Plays · 14d" card (vs the previous 14 days) and every game modal shows
+  "Plays 14d".
+- **Launch dates.** The API no longer exposes a publish date (`createdAt` is
+  the Studio project date and can predate launch by months), so the games
+  table's "First play" column becomes a sortable **Launched** column: the
+  first day the game was played, from the score feed or the daily metrics,
+  whichever is earlier. Score-less games now get a real date instead of the
+  record-creation fallback; `~` marks an approximate one. The game modal
+  shows "launched … (Nd live)" and the CSV column is renamed to match.
+- **Sync-health banner.** A failing sync used to leave a normal-looking
+  dashboard that silently stopped updating. The server now reports when the
+  last error happened, whether the key was rejected (401/403), and the last
+  successful sync (persisted across restarts); the dashboard polls it and
+  shows a warning, or a red banner for a dead key.
+- **Jam winners panel (optional).** `/api/jam` serves a local
+  `jam-data.json` (not in the repo); when present, the dashboard shows a jam
+  leaderboard with per-creator records and jam badges on game modals. Without
+  the file the feature stays hidden.
+- **fix:** long unbroken player names (wallet addresses) pushed the game
+  modal's player lists past its edge; they now truncate with an ellipsis.
+
 ## 2.0.3 — 2026-09-15
 
 - **honesty: per-player counts are now labelled "recorded scores", not

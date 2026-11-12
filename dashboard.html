@@ -103,6 +103,10 @@
   .ibtn:hover{border-color:var(--lime)}
   .ibtn.live{color:var(--lime);border-color:rgba(182,255,0,.4)}
 
+  .syncwarn{color:#ffb454;font-size:12.5px;background:rgba(255,180,84,.08);border:1px solid rgba(255,180,84,.35);
+    border-radius:11px;padding:9px 13px;margin:0 0 12px;display:flex;gap:8px;align-items:flex-start}
+  .syncwarn.auth{color:#ff7a7a;background:rgba(255,90,90,.09);border-color:rgba(255,90,90,.45)}
+  .syncwarn b{color:inherit}
   .note{color:var(--lime);font-size:12px;background:rgba(182,255,0,.06);border:1px solid rgba(182,255,0,.22);
     border-radius:11px;padding:9px 13px;margin:0 0 18px;display:flex;gap:8px;align-items:flex-start}
 
@@ -202,15 +206,16 @@
   .modal h2 img{width:36px;height:36px;border-radius:9px}
   .mstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:10px;margin:15px 0}
   .mstats .card{padding:11px 13px}.mstats .v{font-size:19px}
-  .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:14px}
+  /* minmax(0,…) so a long unbroken name (a wallet address) can't widen its column past the modal */
+  .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:14px}
   @media(max-width:640px){.cols{grid-template-columns:1fr}}
   .sect h4{font-family:var(--display);font-size:11.5px;color:var(--mut);text-transform:uppercase;letter-spacing:.12em;margin:0 0 9px;font-weight:600}
   .lb,.feed{list-style:none;margin:0;padding:0}
   .lb li,.feed li{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
   .lb .rank{width:20px;color:var(--lime);font-size:12px;text-align:right;font-weight:600}
   .lb img,.feed img{width:23px;height:23px;border-radius:50%;object-fit:cover;background:#222;flex:none}
-  .lb .nm,.feed .nm{flex:1;overflow:hidden;text-overflow:ellipsis}
-  .lb .sc,.feed .sc{font-variant-numeric:tabular-nums;font-weight:600}
+  .lb .nm,.feed .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lb .sc,.feed .sc{font-variant-numeric:tabular-nums;font-weight:600;flex:none;white-space:nowrap}
   .feed .ago{color:var(--mut);font-size:11px}
   .lb li[data-uid],.feed li[data-uid]{cursor:pointer;border-radius:7px;margin:0 -6px;padding-left:6px;padding-right:6px;transition:background .12s}
   .lb li[data-uid]:hover,.feed li[data-uid]:hover{background:#0c1426}
@@ -232,6 +237,40 @@
   /* peak / busiest callout under a chart */
   .peak{color:var(--mut);font-size:11px;margin-top:9px}
   .peak b{color:var(--txt);font-weight:600}
+  /* jam badges + jam leaderboard (only rendered when /api/jam has data) */
+  .jbadges{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 2px}
+  .jbadge{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;
+    padding:4px 10px;border-radius:999px;border:1px solid;letter-spacing:.01em;line-height:1.4}
+  .jbadge .pr{font-weight:400;opacity:.85}
+  .jbadge.cash{color:#f0c75e;border-color:rgba(240,199,94,.45);background:rgba(240,199,94,.08)}
+  .jbadge.points{color:var(--mut);border-color:var(--line);background:rgba(255,255,255,.03)}
+  .jbadge.tourney{color:#5ee6d0;border-color:rgba(94,230,208,.4);background:rgba(94,230,208,.07)}
+  .jlb{list-style:none;margin:0;padding:0}
+  .jlb li{display:flex;align-items:center;gap:10px;padding:6px 6px;border-bottom:1px solid var(--line);font-size:13px}
+  .jlb li:last-child{border-bottom:none}
+  .jlb .rank{width:26px;text-align:right;color:var(--mut);font-variant-numeric:tabular-nums;flex:none}
+  .jlb .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .jlb .wn{width:66px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;flex:none}
+  .jlb .jw{width:110px;text-align:right;color:var(--mut);font-size:11px;font-variant-numeric:tabular-nums;flex:none}
+  .jlb li.me{background:linear-gradient(90deg,rgba(190,242,100,.10),transparent);border-radius:8px}
+  .jlb li.me .nm{color:var(--lime);font-weight:700}
+  .jlb li.clk{cursor:pointer;transition:background .12s}
+  .jlb li.clk:hover{background:rgba(255,255,255,.04);border-radius:8px}
+  .jlb li.clk:hover .nm{color:var(--lime)}
+  /* creator jam-record modal rows */
+  .jrec{list-style:none;margin:0;padding:0}
+  .jrec li{display:flex;align-items:center;gap:10px;padding:7px 4px;border-bottom:1px solid var(--line);font-size:12.5px}
+  .jrec li:last-child{border-bottom:none}
+  .jrec .ic{width:22px;flex:none;text-align:center}
+  .jrec .jm{width:130px;flex:none;color:var(--mut)}
+  .jrec .dt{width:68px;flex:none;color:var(--mut);font-size:11px;font-variant-numeric:tabular-nums;opacity:.8}
+  .jrec .dt.approx{font-style:italic}
+  .jrec .gm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .jrec .pl{width:100px;text-align:right;color:var(--lime);flex:none;font-size:11.5px}
+  .jrec .pz{width:150px;text-align:right;font-weight:600;flex:none;font-variant-numeric:tabular-nums;font-size:11.5px}
+  .jrec li.pts .pl,.jrec li.pts .pz{color:var(--mut);font-weight:400}
+  @media(max-width:640px){.jrec .jm{width:90px}.jrec .dt{width:56px}.jrec .pz{width:110px}}
+
   /* KPI delta badge on cards */
   .delta{font-size:11px;font-weight:600;margin-left:6px;font-variant-numeric:tabular-nums;letter-spacing:0}
   .delta.up{color:var(--lime)}
@@ -303,6 +342,7 @@
       <button class="ibtn" id="refresh">↻ Refresh</button>
     </header>
 
+    <div class="syncwarn" id="syncWarn" hidden><span id="syncWarnIc">⚠</span><span id="syncWarnTxt"></span></div>
     <div class="note" id="note"><span>⚡</span><span id="noteTxt"></span></div>
 
     <div class="cards" id="cards"></div>
@@ -357,7 +397,7 @@
     <table id="tbl">
       <thead><tr>
         <th data-k="name">Game</th>
-        <th class="r" data-k="firstPlay">First play</th>
+        <th class="r" data-k="launch" title="First day the game was played (≈ publish day). ~ = approximate">Launched</th>
         <th class="r" data-k="plays">Plays</th>
         <th class="r" data-k="unique">Players</th>
         <th class="r" data-k="topScore">Top score</th>
@@ -367,6 +407,16 @@
       <tbody id="rows"></tbody>
     </table>
     <p class="meta" id="foot" style="margin-top:14px"></p>
+
+    <div class="panel" id="jamPanel" style="display:none;margin-top:16px">
+      <div class="phead" id="jamHead" style="cursor:pointer;user-select:none;margin-bottom:0">
+        <h3><span id="jamArrow" style="display:inline-block;width:14px;color:var(--mut)">▸</span> 🏆 Jam winners <span id="jamMeta"></span></h3>
+      </div>
+      <div id="jamBody" style="display:none;margin-top:10px">
+        <ul class="jlb" id="jamLb"></ul>
+        <p class="meta" id="jamFoot" style="margin-top:10px"></p>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -382,11 +432,12 @@ let trendRange="30";           // days shown in the "Plays per day" chart ("all"
 let playersShown=20;           // rows visible in the "Most active players" list
 let searchTerm="";             // games-table name filter
 const RANGES=[["7","7D"],["30","30D"],["90","90D"],["365","1Y"],["all","ALL"]];
-let gameRange="all";           // window for the "Top games" ranking (24h/7d/30d/all)
+let gameRange="all";           // window for the "Top games" ranking (24h/7d/14d/30d/all)
 let npRange="90";              // window for the "New players over time" popup chart
-const GAME_RANGES=[["24h","24H"],["7d","7D"],["30d","30D"],["all","ALL"]];
+// 14D mirrors the window Remix uses for creator rewards.
+const GAME_RANGES=[["24h","24H"],["7d","7D"],["14d","14D"],["30d","30D"],["all","ALL"]];
 const GAME_FIELD={"24h":"plays24h","7d":"plays7d","30d":"plays30d","all":"plays"};
-const WIN_DAYS={"24h":1,"7d":7,"30d":30};
+const WIN_DAYS={"24h":1,"7d":7,"14d":14,"30d":30};
 
 const LIME="#B6FF00", GRID="#1b2438", MUT="#7f8ca8";
 const nf=new Intl.NumberFormat("en-US");
@@ -398,7 +449,26 @@ const escA=s=>String(s??"").replace(/[<>&"']/g,c=>({"<":"&lt;",">":"&gt;","&":"&
 
 function show(view){ for(const v of ["onboard","loading","app"]) $(v).style.display = v===view ? (v==="app"?"block":"flex") : "none"; }
 function refDate(){ return DATA ? new Date(DATA.generatedAt) : new Date(); }
-function launchOf(g){ return g.firstPlay || g.createdAt || null; }
+// Remix's API no longer exposes a publish date, so derive it from the first day
+// the game was played: the score feed or the daily metrics, whichever is earlier.
+// Metrics only start at metricsEpoch, so a first metrics day ON that date means
+// "on or before" (approximate). Last resort is record creation — the Studio
+// project date, which can predate launch by months — also marked approximate.
+function launchInfo(g){
+  const ep=(DATA&&DATA.metricsEpoch||"").slice(0,10);
+  const fp=g.firstPlay?g.firstPlay.slice(0,10):null;
+  const dp=g.dailyPlays||{}, md=Object.keys(dp).filter(d=>dp[d]>0).sort()[0]||null;
+  let day=null, approx=false;
+  if(md&&md>ep) day = fp&&fp<md ? fp : md;
+  else if(md){ if(fp&&fp<=md) day=fp; else { day=md; approx=true; } }
+  else if(fp) day=fp;
+  else if(g.createdAt){ day=g.createdAt.slice(0,10); approx=true; }
+  return { day, approx };
+}
+function launchOf(g){ return (g._launch||launchInfo(g)).day; }
+// Midday UTC keeps a calendar day on the same date in every timezone.
+function fmtLaunch(g){ const l=g._launch||launchInfo(g); return l.day ? (l.approx?"~":"")+fmtDate(l.day+"T12:00:00Z") : "—"; }
+function daysLive(g){ const d=launchOf(g); return d ? Math.max(0,Math.floor((refDate()-Date.parse(d+"T00:00:00Z"))/864e5)) : null; }
 function fmtDate(iso){ return iso ? new Date(iso).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"2-digit"}) : "—"; }
 function ago(iso){ if(!iso) return "—"; const s=(Date.now()-new Date(iso))/1000;
   if(s<60)return Math.floor(s)+"s"; if(s<3600)return Math.floor(s/60)+"m";
@@ -581,7 +651,7 @@ function platLabel(p){ return PLAT_LABEL[p] || (String(p||"").charAt(0).toUpperC
 // Attach the merged series once per render so every chart reads the same data.
 function prepMetrics(){
   DATA._daily=mergeDaily(DATA.dailyPlaysAll,DATA.dailyAll);
-  for(const g of DATA.games) g._daily=mergeDaily(g.dailyPlays,g.daily);
+  for(const g of DATA.games){ g._daily=mergeDaily(g.dailyPlays,g.daily); g._launch=launchInfo(g); }
 }
 
 /* ---------- render ---------- */
@@ -592,6 +662,7 @@ function renderCards(){
   const top=[...d.games].sort((a,b)=>playsOf(b)-playsOf(a))[0];
   const d24n=lastAll(1), d24p=sumWindow(dl,1,1);
   const d7n=lastAll(7),  d7p=sumWindow(dl,7,7);
+  const d14n=lastAll(14), d14p=sumWindow(dl,14,14);
   const npd=d.newPlayersDaily||{};
   const new7=lastDays(npd,7);
   const real=d.truePlays!=null;
@@ -606,6 +677,7 @@ function renderCards(){
       real?comp(d.trueCompleted)+" reached the end":"needs metrics sync",0],
     ["Plays · 24h",num(d24n),("vs prev day"+deltaBadge(d24n,d24p)),0,"activity"],
     ["Plays · 7d",num(d7n),("vs prev 7d"+deltaBadge(d7n,d7p)),0],
+    ["Plays · 14d",num(d14n),("vs prev 14d"+deltaBadge(d14n,d14p)),0],
     ["Most played",top?top.name:"—",top?comp(playsOf(top))+" plays":"",0],
   ];
   $("cards").innerHTML=C.map((c,i)=>`<div class="card${i<3?" hero":""}${c[4]?" clickable":""}"${c[4]?` onclick="openCardModal('${c[4]}')"`:""}>`
@@ -664,14 +736,15 @@ function renderRows(){
     // it must sort by the same number — sorting the raw score count put rows
     // visibly out of order wherever the two figures diverge.
     if(sortKey==="plays"){ x=playsOf(a); y=playsOf(b); }
-    if(sortKey==="lastPlay"||sortKey==="firstPlay"){ x=x?Date.parse(x):0; y=y?Date.parse(y):0; }
+    if(sortKey==="launch"){ x=launchOf(a); y=launchOf(b); }
+    if(sortKey==="lastPlay"||sortKey==="launch"){ x=x?Date.parse(x):0; y=y?Date.parse(y):0; }
     return sortDir*(x>y?1:x<y?-1:0); });
   const tb=$("rows"); tb.innerHTML="";
   if(!games.length){ tb.innerHTML=`<tr><td colspan="7" class="mut" style="text-align:center;padding:22px">No games match “${esc(searchTerm)}”.</td></tr>`; return; }
   for(const g of games){ const tr=document.createElement("tr"); tr.onclick=()=>openModal(g);
     tr.innerHTML=`<td class="name"><img loading="lazy" src="${g.icon||""}" onerror="this.style.visibility='hidden'"/>`
       +`<b>${esc(g.name)}</b>${hasTrue(g)?'':(g.capped?'<span class="pill">capped</span>':'')}</td>`
-      +`<td class="r mut" title="record created ${g.createdAt?g.createdAt.slice(0,10):'?'}">${fmtDate(launchOf(g))}</td>`
+      +`<td class="r mut" title="${launchOf(g)?`launched ${launchOf(g)}${g._launch.approx?' (approximate)':''} · ${daysLive(g)}d live · `:''}record created ${g.createdAt?g.createdAt.slice(0,10):'?'}">${fmtLaunch(g)}</td>`
       +`<td class="r lime"${hasTrue(g)?` title="${num(g.plays)} of these left a score record"`:''}>${num(playsOf(g))}${hasTrue(g)?'':(g.capped?'+':'')}</td>`
       +`<td class="r">${num(g.unique)}</td>`
       +`<td class="r" title="${num(g.topScore)}${g.topUser?' · '+esc(g.topUser):''}">${comp(g.topScore)}</td>`
@@ -798,10 +871,75 @@ function renderAll(){
   prepMetrics();
   $("asof").textContent="as of "+new Date(DATA.generatedAt).toLocaleString()+(DATA.full?" · full counts":" · fast");
   renderNote(); renderCards(); renderTopGames(); renderPlayers(); renderRows();
-  renderCharts(); renderPlatforms();
+  renderCharts(); renderPlatforms(); renderJamPanel();
   $("foot").textContent = DATA.truePlays!=null
     ? `${DATA.totalGames} games · ${num(DATA.truePlays)} plays · ${num(DATA.globalUnique)} unique players · ${comp(Math.round(DATA.totalSeconds/3600))} hours played`
     : `${DATA.totalGames} games · ${num(DATA.totalPlays)}${DATA.anyCapped?"+":""} recorded plays · ${num(DATA.globalUnique)} unique players`;
+}
+
+/* ---------- jam results (optional — served from a local, untracked jam-data.json) ---------- */
+let JAM=null;
+async function loadJam(){
+  try{ const r=await fetch("/api/jam"); if(!r.ok) return; JAM=await r.json(); }catch(e){ return; }
+  if(DATA) renderJamPanel();
+}
+function jamBadgesFor(g){
+  const list=JAM&&JAM.badges&&(JAM.badges[g.name]||JAM.badges[g.id]);
+  return Array.isArray(list)?list:[];
+}
+function jamBadgeHtml(b){
+  const cls=b.tier==="tournament"?"tourney":b.tier==="points"?"points":"cash";
+  const icon=b.tier==="tournament"?"🏅":b.tier==="points"?"🎖":"🏆";
+  const tip=[b.date,b.note].filter(Boolean).join(" — ");
+  return `<span class="jbadge ${cls}" title="${escA(tip)}">${icon} ${esc(b.jam)} · ${esc(b.place)}`
+    +(b.prize?` <span class="pr">· ${esc(b.prize)}</span>`:"")+`</span>`;
+}
+let jamOpen=false;
+function renderJamPanel(){
+  if(!JAM||!Array.isArray(JAM.leaderboard)||!JAM.leaderboard.length) return;
+  $("jamPanel").style.display="";
+  $("jamMeta").textContent=JAM.meta&&JAM.meta.subtitle?"· "+JAM.meta.subtitle:"";
+  const hasRec=n=>!!(JAM.records&&Array.isArray(JAM.records[n])&&JAM.records[n].length);
+  $("jamLb").innerHTML=JAM.leaderboard.map(r=>{
+    const cls=[r.me?"me":"",hasRec(r.creator)?"clk":""].filter(Boolean).join(" ");
+    return `<li${cls?` class="${cls}"`:""} data-c="${escA(r.creator)}"${hasRec(r.creator)?` title="click for ${escA(r.creator)}'s jam record"`:""}>`
+      +`<span class="rank">${esc(String(r.rank))}</span>`
+      +`<span class="nm">${esc(r.creator)}</span>`
+      +`<span class="wn">${esc(String(r.wins))} wins</span>`
+      +`<span class="jw">${esc(r.latest||"")}</span></li>`;
+  }).join("");
+  [...$("jamLb").children].forEach(li=>{ if(li.classList.contains("clk")) li.onclick=()=>openJamCreator(li.dataset.c); });
+  $("jamFoot").textContent=(JAM.meta&&JAM.meta.footer)||"";
+  $("jamBody").style.display=jamOpen?"":"none";
+  $("jamArrow").textContent=jamOpen?"▾":"▸";
+  $("jamHead").onclick=()=>{ jamOpen=!jamOpen;
+    $("jamBody").style.display=jamOpen?"":"none"; $("jamArrow").textContent=jamOpen?"▾":"▸"; };
+}
+function openJamCreator(name){
+  const recs=(JAM&&JAM.records&&JAM.records[name])||[];
+  const row=(JAM&&JAM.leaderboard||[]).find(r=>r.creator===name);
+  const cash=recs.filter(r=>r.tier!=="points");
+  const pts=recs.filter(r=>r.tier==="points");
+  // Dates live once per jam (jamDates), not per record; "~" marks a month
+  // inferred from announcement order rather than read off a timestamp.
+  const dates=(JAM&&JAM.jamDates)||{};
+  const dt=j=>{ const d=dates[j]; if(!d) return `<span class="dt"></span>`;
+    const approx=d.startsWith("~");
+    return `<span class="dt${approx?" approx":""}"${approx?' title="approximate — inferred from announcement order"':""}>${esc(approx?d.slice(1):d)}</span>`; };
+  const rec=r=>`<li${r.tier==="points"?' class="pts"':''}><span class="ic">${r.tier==="points"?"🎖":"🏆"}</span>`
+    +`<span class="jm">${esc(r.jam)}</span>`+dt(r.jam)
+    +`<span class="gm" title="${escA(r.game||"")}">${r.game?esc(r.game):'<span class="mut">—</span>'}</span>`
+    +`<span class="pl">${esc(r.place||"")}</span>`
+    +`<span class="pz">${esc(r.prize||"")}</span></li>`;
+  $("modal").innerHTML=`<span class="x" onclick="closeModal()">×</span>`
+    +`<h2 class="display">🏆 ${esc(name)}${row&&row.me?' <span style="color:var(--lime);font-size:13px">· that’s you</span>':''}</h2>`
+    +`<div class="meta">${row?`${row.wins} jam wins`:""}${row&&row.latest?` · latest: ${esc(row.latest)}`:""}</div>`
+    +`<div class="sect" style="margin-top:14px"><h4>Cash / top-tier wins <span style="font-weight:400;color:var(--mut);font-size:11px">· ${cash.length} listed</span></h4>`
+    +`<ul class="jrec">${cash.length?cash.map(rec).join(""):'<li class="mut">no records compiled</li>'}</ul></div>`
+    +(pts.length?`<div class="sect" style="margin-top:14px"><h4>Points / honorable mentions</h4><ul class="jrec">${pts.map(rec).join("")}</ul></div>`:"")
+    +((JAM.meta&&JAM.meta.recordsNote)?`<p class="meta" style="margin-top:12px">${esc(JAM.meta.recordsNote)}</p>`:"")
+    +(Object.keys(dates).length?`<p class="meta" style="margin-top:4px">Dates are the month the winners were announced; <i>italic</i> = inferred from announcement order.</p>`:"");
+  $("ov").classList.add("on");
 }
 
 /* ---------- modal ---------- */
@@ -822,14 +960,16 @@ function openModal(g){
     :'<li class="mut">no data</li>';
   $("modal").innerHTML=`<span class="x" onclick="closeModal()">×</span>`
     +`<h2 class="display"><img src="${g.icon||""}" onerror="this.style.visibility='hidden'"/>${esc(g.name)}</h2>`
-    +`<div class="meta">first play ${g.firstPlay?g.firstPlay.slice(0,10):"—"}`
+    +`<div class="meta">launched ${launchOf(g)?(g._launch.approx?"~":"")+launchOf(g)+` (${daysLive(g)}d live)`:"—"}`
     +(g.createdAt?` · record created ${g.createdAt.slice(0,10)}`:``)+` · last ${ago(g.lastPlay)} ago`
     +(hasTrue(g)?'':(g.capped?' · <span style="color:var(--lime)">count capped, true total higher</span>':''))+`</div>`
+    +(jamBadgesFor(g).length?`<div class="jbadges">${jamBadgesFor(g).map(jamBadgeHtml).join("")}</div>`:"")
     +`<div class="mstats">`
       +card("Plays",num(playsOf(g))+(hasTrue(g)?"":(g.capped?"+":"")))
       +card("Unique players",num(g.unique))
       +card("Top score",num(g.topScore))
       +card("Plays 7d",num(lastDays(g._daily,7)))
+      +card("Plays 14d",num(lastDays(g._daily,14)))
       +(hasTrue(g)?card("Play time",fmtHours(g.seconds)):"")
       +(hasTrue(g)?card("Completed",pct(g.trueCompleted,g.truePlays)):"")
     +`</div>`
@@ -956,7 +1096,7 @@ function exportCSV(){
   const q=v=>{ const s=String(v??""); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; };
   // Both numbers go in: the real play count and the score records behind it, so
   // a spreadsheet can tell the exact figure from the leaderboard-derived floor.
-  const cols=["Game","First play","Plays","Score records","Completed plays","Play time (hours)",
+  const cols=["Game","Launched","Plays","Score records","Completed plays","Play time (hours)",
               "Unique players","Top score","Top scorer","Last play","Record created"];
   const rows=[...DATA.games].sort((a,b)=>playsOf(b)-playsOf(a)).map(g=>
     [g.name,launchOf(g)||"",playsOf(g),g.plays,g.trueCompleted??"",
@@ -975,13 +1115,16 @@ async function loadData(){
   if(r.status===401){ show("onboard"); return; }
   const d=await r.json();
   if(!d||!d.games){ show("loading"); pollUntilData(); return; }
-  DATA=d; show("app"); renderAll();
+  DATA=d; show("app"); renderAll(); watchSync();
   if(d.stale){ $("refresh").classList.remove("live"); $("refresh").textContent="⟳ syncing…"; }
   else { $("refresh").classList.add("live"); $("refresh").textContent="● live"; }
 }
 function pollUntilData(){ clearTimeout(pollTimer);
   pollTimer=setTimeout(async()=>{ const s=await fetch("/api/status").then(r=>r.json()).catch(()=>null);
     if(s&&s.error) $("loadSub").textContent="Error: "+s.error;
+    // A rejected key never heals by waiting: stop polling, let the banner say
+    // why, and stop claiming a sync is in progress.
+    if(s&&s.authFailed){ renderSyncWarn(s); if(DATA) $("refresh").textContent="↻ Refresh"; return; }
     if(s&&s.hasData) loadData(); else pollUntilData(); },2000); }
 async function connect(){
   const key=$("keyInput").value.trim(); if(!key){ $("obErr").textContent="Enter your API key."; return; }
@@ -997,11 +1140,35 @@ async function connect(){
 $("connectBtn").addEventListener("click",connect);
 $("keyInput").addEventListener("keydown",e=>{ if(e.key==="Enter") connect(); });
 $("refresh").addEventListener("click",async()=>{ if(SNAPSHOT){ location.reload(); return; }
-  $("refresh").textContent="↻ …"; await fetch("/api/refresh",{method:"POST"}); loadData(); });
+  $("refresh").textContent="↻ …"; await fetch("/api/refresh",{method:"POST"}); loadData(); checkSync(); });
+
+/* ---------- sync health ----------
+   Everything on screen comes from the local DB, so a failing sync (worst case
+   a revoked API key) leaves a perfectly normal-looking panel that quietly stops
+   updating. Say so. Polled because the app window stays open all day. */
+function renderSyncWarn(st){
+  const el=$("syncWarn");
+  if(!st||!st.error){ el.hidden=true; return; }
+  const since=st.lastSyncOk?`Showing data from the last successful sync, ${ago(st.lastSyncOk)} ago (${fmtDate(st.lastSyncOk)}).`:"Showing previously stored data.";
+  el.classList.toggle("auth",!!st.authFailed);
+  $("syncWarnIc").textContent=st.authFailed?"⛔":"⚠";
+  $("syncWarnTxt").innerHTML = st.authFailed
+    ? `<b>Sync stopped: your Remix API key was rejected.</b> ${esc(since)} Put a valid key in <code>.remix-key</code> (or <code>.env</code>) and restart the server.`
+    : `<b>Last sync failed</b> (${esc(st.error)}). ${esc(since)} It retries automatically every few minutes.`;
+  el.hidden=false;
+}
+async function checkSync(){
+  if(SNAPSHOT) return;
+  const st=await fetch("/api/status").then(r=>r.json()).catch(()=>null);
+  renderSyncWarn(st);
+}
+let syncTimer=null;
+function watchSync(){ if(SNAPSHOT||syncTimer) return; checkSync(); syncTimer=setInterval(checkSync,60000); }
 $("auto").addEventListener("change",e=>{ clearInterval(autoTimer);
   if(e.target.checked && !SNAPSHOT) autoTimer=setInterval(loadData,30000); });
 
 async function init(){
+  loadJam(); // fire-and-forget; feature stays hidden if /api/jam 404s or fetch fails
   if(SNAPSHOT){ DATA=window.__DATA__; show("app"); renderAll();
     $("refresh").textContent="↻ Reload"; return; }
   const st=await fetch("/api/status").then(r=>r.json()).catch(()=>null);
