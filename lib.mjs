@@ -277,21 +277,26 @@ async function syncMetricDays(game, key, { perRun }) {
   for (const day of [dayStr(today), dayStr(today - DAY_MS)]) {
     if (have.has(day)) refreshing.push(day);
   }
-  // Early-out: once the stored days sum to (nearly) the all-time total, the
-  // history is complete. For a game older than the API's metrics pipeline
-  // (launched 2026-06-01) that happens the moment its catch-up bucket day
-  // lands — every day before it reads 0, so walking on to the game's creation
-  // day would burn hundreds of requests fetching nothing.
+  // Once the stored days sum to (nearly) the all-time total, the history is
+  // complete back to its oldest stored day. For a game older than the API's
+  // metrics pipeline (launched 2026-06-01) that happens the moment its catch-up
+  // bucket day lands — every day before it reads 0, so walking on to the game's
+  // creation day would burn hundreds of requests fetching nothing. So a
+  // complete game stops walking at its oldest stored day — but it must still
+  // fill every newer day it's missing. (It used to skip the walk entirely,
+  // which meant a big game's new days were never stored until they added up
+  // to 1% of its lifetime plays: hundreds of plays missing from the daily
+  // charts and the 24h/7d/14d windows.)
   const { sum, total } = metricsFillState(gid);
   const complete = total > 0 && sum >= total * 0.99;
+  const oldest = [...have].sort()[0];
+  const floor = complete && oldest ? Date.parse(oldest) : start;
   const fresh = [];
-  if (!complete) {
-    for (let t = today; t >= start; t -= DAY_MS) {
-      const day = dayStr(t);
-      if (have.has(day)) continue;
-      fresh.push(day);
-      if (fresh.length >= perRun) break;
-    }
+  for (let t = today; t >= floor; t -= DAY_MS) {
+    const day = dayStr(t);
+    if (have.has(day)) continue;
+    fresh.push(day);
+    if (fresh.length >= perRun) break;
   }
   const wanted = [...refreshing, ...fresh];
 
@@ -301,14 +306,12 @@ async function syncMetricDays(game, key, { perRun }) {
   }
 
   // How many days of this game's history are still unfilled, for progress.
-  // A complete game reports 0 even though its pre-pipeline days were never
-  // (and will never be) fetched — they don't exist to fetch.
+  // A complete game counts only gaps above its floor: its pre-pipeline days
+  // were never (and will never be) fetched — they don't exist to fetch.
+  const after = new Set(have);
+  for (const day of wanted) after.add(day);
   let remaining = 0;
-  if (!complete) {
-    const after = new Set(have);
-    for (const day of wanted) after.add(day);
-    for (let t = today; t >= start; t -= DAY_MS) if (!after.has(dayStr(t))) remaining++;
-  }
+  for (let t = today; t >= floor; t -= DAY_MS) if (!after.has(dayStr(t))) remaining++;
 
   return { filled: fresh.length, refreshed: refreshing.length, remaining };
 }

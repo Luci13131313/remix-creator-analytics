@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.1 — 2026-11-15
+
+- **fix: recent days were undercounted for older games.** Once a game's
+  stored days summed to 99% of its lifetime plays, the metrics sync skipped
+  it entirely, so its new days were never stored until they added up to 1%
+  of its lifetime total: hundreds of plays on a big game. The daily charts
+  and the 24h/7d/14d windows ran low (Nov 14 showed 626 plays where Remix
+  Studio shows 692). A complete game now only stops walking *back* past its
+  oldest stored day and still fills every newer day it's missing. Gaps from
+  before the fix self-heal over the next few syncs.
+
 ## 2.1.0 — 2026-11-12
 
 - **14-day window.** Remix pays creator rewards on the last 14 days of
