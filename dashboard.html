@@ -105,6 +105,7 @@
 
   .syncwarn{color:#ffb454;font-size:12.5px;background:rgba(255,180,84,.08);border:1px solid rgba(255,180,84,.35);
     border-radius:11px;padding:9px 13px;margin:0 0 12px;display:flex;gap:8px;align-items:flex-start}
+  .syncwarn[hidden]{display:none} /* display:flex above would otherwise beat the hidden attribute */
   .syncwarn.auth{color:#ff7a7a;background:rgba(255,90,90,.09);border-color:rgba(255,90,90,.45)}
   .syncwarn b{color:inherit}
   .note{color:var(--lime);font-size:12px;background:rgba(182,255,0,.06);border:1px solid rgba(182,255,0,.22);
@@ -217,6 +218,9 @@
   .lb .nm,.feed .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .lb .sc,.feed .sc{font-variant-numeric:tabular-nums;font-weight:600;flex:none;white-space:nowrap}
   .feed .ago{color:var(--mut);font-size:11px}
+  /* Per-game lists ship up to 100 rows; past LIST_SHOWN they stay folded until "Show more". */
+  .lb.folded li.xtra{display:none}
+  .lb-more{display:block;margin:10px auto 0}
   .lb li[data-uid],.feed li[data-uid]{cursor:pointer;border-radius:7px;margin:0 -6px;padding-left:6px;padding-right:6px;transition:background .12s}
   .lb li[data-uid]:hover,.feed li[data-uid]:hover{background:#0c1426}
   .lb li[data-uid]:hover .nm,.feed li[data-uid]:hover .nm{color:var(--lime)}
@@ -944,9 +948,12 @@ function openJamCreator(name){
 
 /* ---------- modal ---------- */
 function card(k,v){ return `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`; }
+const LIST_SHOWN=20;  // rows a game modal's player lists show before "Show more"
+function moreBtn(list){ const n=(list||[]).length; return n>LIST_SHOWN ? `<button class="chip lb-more" data-n="${n}">Show more · top ${n}</button>` : ""; }
 function openModal(g){
   const uidAttr=r=>r.uid!=null?` data-uid="${escA(r.uid)}"`:"";
-  const lb=g.leaderboard?.length?g.leaderboard.slice(0,20).map(r=>`<li${uidAttr(r)}><span class="rank">${r.rank}</span>`
+  const xtra=i=>i>=LIST_SHOWN?' class="xtra"':'';
+  const lb=g.leaderboard?.length?g.leaderboard.map((r,i)=>`<li${uidAttr(r)}${xtra(i)}><span class="rank">${r.rank}</span>`
       +`<img loading="lazy" src="${r.pfp||""}" onerror="this.style.visibility='hidden'"/>`
       +`<span class="nm">${esc(r.username||"anon")}</span><span class="sc">${num(r.score)}</span></li>`).join("")
     :'<li class="mut">no leaderboard</li>';
@@ -954,7 +961,7 @@ function openModal(g){
       +`<span class="nm">${esc(r.username||"anon")}</span><span class="sc">${num(r.score)}</span>`
       +`<span class="ago">${ago(r.at)}</span></li>`).join("")
     :'<li class="mut">no recent plays</li>';
-  const mp=g.topPlayers?.length?g.topPlayers.slice(0,20).map(r=>`<li${uidAttr(r)}><span class="rank">${r.rank}</span>`
+  const mp=g.topPlayers?.length?g.topPlayers.map((r,i)=>`<li${uidAttr(r)}${xtra(i)}><span class="rank">${r.rank}</span>`
       +`<img loading="lazy" src="${r.pfp||""}" onerror="this.style.visibility='hidden'"/>`
       +`<span class="nm">${esc(r.username||"anon")}</span><span class="sc" title="recorded scores — since the API change, at most one per day">${num(r.plays)}× scored</span></li>`).join("")
     :'<li class="mut">no data</li>';
@@ -985,8 +992,8 @@ function openModal(g){
     +`<div class="cols"><div class="sect"><h4>Plays — last 30 days</h4><canvas id="mDaily" height="100"></canvas></div>`
     +`<div class="sect"><h4>Score distribution</h4><canvas id="mHist" height="100"></canvas></div></div>`
     +`<div class="sect" style="margin-top:14px"><h4>Activity by hour (UTC)</h4><canvas id="mHour" height="100"></canvas></div>`
-    +`<div class="cols"><div class="sect"><h4>Top players <span style="font-weight:400;color:var(--mut);font-size:11px">· by score</span></h4><ul class="lb">${lb}</ul></div>`
-    +`<div class="sect"><h4>Most active <span style="font-weight:400;color:var(--mut);font-size:11px">· by recorded scores</span></h4><ul class="lb">${mp}</ul></div></div>`
+    +`<div class="cols"><div class="sect"><h4>Top players <span style="font-weight:400;color:var(--mut);font-size:11px">· by score</span></h4><ul class="lb folded">${lb}</ul>${moreBtn(g.leaderboard)}</div>`
+    +`<div class="sect"><h4>Most active <span style="font-weight:400;color:var(--mut);font-size:11px">· by recorded scores</span></h4><ul class="lb folded">${mp}</ul>${moreBtn(g.topPlayers)}</div></div>`
     +`<div class="sect" style="margin-top:14px"><h4>Recent plays</h4><ul class="feed">${feed}</ul></div>`;
   $("ov").classList.add("on");
   requestAnimationFrame(()=>{ areaChart($("mDaily"),buildSeries(g._daily,30),100);
@@ -1072,7 +1079,11 @@ $("ov").onclick=e=>{ if(e.target.id==="ov") closeModal(); };
 // Click any player name (global list, or a leaderboard/most-active/recent row
 // inside a game modal) to open that player's drill-down card.
 $("players").addEventListener("click",e=>{ const li=e.target.closest("li[data-uid]"); if(li) openPlayerById(li.dataset.uid); });
-$("modal").addEventListener("click",e=>{ const li=e.target.closest("li[data-uid]"); if(li) openPlayerById(li.dataset.uid); });
+$("modal").addEventListener("click",e=>{
+  const mb=e.target.closest("button.lb-more");
+  if(mb){ const ul=mb.previousElementSibling, open=ul.classList.toggle("folded")===false;
+    mb.textContent=open?"Show fewer":"Show more · top "+mb.dataset.n; return; }
+  const li=e.target.closest("li[data-uid]"); if(li) openPlayerById(li.dataset.uid); });
 // Range selector inside the "New players over time" popup (buttons re-rendered each draw).
 $("modal").addEventListener("click",e=>{ const b=e.target.closest("button[data-np]"); if(!b) return; npRange=b.dataset.np; drawNewPlayers(); });
 // Player search: debounced lookup + click-to-open, close on outside click / Escape.

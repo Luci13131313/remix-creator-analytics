@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.0 — 2026-11-25
+
+- **Top 100 in the game modal.** "Top players" and "Most active" each get a
+  "Show more · top 100" toggle (games with 20 or fewer players show no
+  button). The server now ships up to 100 rows per list but still bakes
+  player cards only for the first 20, so the payload grows ~1 MB instead of
+  multiplying; rows past 20 build their card on demand via `/api/player`
+  (in an offline snapshot they open a summary card).
+- **fix: an empty orange banner sat above the cards.** The sync-health
+  banner's `display:flex` beat the `hidden` attribute, so it showed with no
+  error to report. It now appears only when a sync actually fails.
+
 ## 2.1.1 — 2026-11-15
 
 - **fix: recent days were undercounted for older games.** Once a game's

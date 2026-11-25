@@ -539,8 +539,11 @@ export function aggregate({ generatedAt }) {
 
   // Per-game full ranking (user_no -> {rank, best}) so we can show a player's
   // standing in every game they've played. Keyed by game_no. Built once, reused
-  // for the top-20 leaderboard and for each top player's drill-down breakdown.
+  // for the per-game leaderboard and for each top player's drill-down breakdown.
   const gameRank = Object.create(null);
+  // Per-game player lists ship this many rows (the modal shows 20 and expands
+  // to the rest on "Show more"); only the first CARD_ROWS get a baked card.
+  const LIST_ROWS = 100, CARD_ROWS = 20;
 
   // Rolling-window play counts per game, in one grouped pass over `scores`.
   const win = Object.create(null); // game_no -> {h24, d7, d30}
@@ -632,7 +635,7 @@ export function aggregate({ generatedAt }) {
     gameRank[gno] = { name: g.name, icon: g.icon || null, total: ranked.length, ranks };
 
     const leaderboard = ranked
-      .slice(0, 20)
+      .slice(0, LIST_ROWS)
       .map((r, i) => ({ rank: i + 1, score: r.score, username: r.username, pfp: r.pfp, uid: r.uid }));
 
     const recent = d
@@ -647,8 +650,8 @@ export function aggregate({ generatedAt }) {
       .prepare(`SELECT u.user_id uid, u.username, u.pfp, COUNT(*) plays, MAX(s.ts) last
                 FROM scores s LEFT JOIN users u ON u.user_no = s.user_no
                 WHERE s.game_no = ? GROUP BY s.user_no
-                ORDER BY plays DESC, last DESC LIMIT 20`)
-      .all(gno)
+                ORDER BY plays DESC, last DESC LIMIT ?`)
+      .all(gno, LIST_ROWS)
       .map((r, i) => ({
         rank: i + 1, plays: r.plays, last: iso(r.last),
         username: r.username, pfp: r.pfp, uid: r.uid,
@@ -811,8 +814,10 @@ export function aggregate({ generatedAt }) {
     username: r.username, pfp: r.pfp, _no: r.user_no,
   }));
 
-  // Bake a uid -> full-card map for EVERY player shown in any rendered list so
-  // clicking any name opens their card with zero extra requests (live + snapshot).
+  // Bake a uid -> full-card map for every player in the lists' first CARD_ROWS
+  // rows, so the names shown by default open with zero extra requests (live +
+  // snapshot). Rows past that ("Show more") build their card on demand via
+  // /api/player — baking all 100 per list would multiply the payload.
   // We need the user_no to build a card; resolve it once per uid on demand.
   const noByUid = d.prepare("SELECT user_no FROM users WHERE user_id = ?");
   const players = Object.create(null);
@@ -825,7 +830,7 @@ export function aggregate({ generatedAt }) {
   for (const p of globalTopPlayers) delete p._no; // internal-only, keep payload clean
   for (const g of detail) {
     for (const list of [g.leaderboard, g.topPlayers, g.recent]) {
-      for (const r of list) addCard(r.uid, null);
+      for (const r of list.slice(0, CARD_ROWS)) addCard(r.uid, null);
     }
   }
 
